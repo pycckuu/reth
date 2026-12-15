@@ -9415,6 +9415,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "reth-leanda"
+version = "2.12.0"
+dependencies = [
+ "alloy-primitives 1.7.3 (registry+https://github.com/rust-lang/crates.io-index)",
+ "serde_json",
+]
+
+[[package]]
 name = "reth-libmdbx"
 version = "2.12.0"
 dependencies = [

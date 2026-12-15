@@ -52,6 +52,7 @@ members = [
     "crates/exex/exex/",
     "crates/exex/test-utils/",
     "crates/exex/types/",
+    "crates/leanda/",
     "crates/lru/",
     "crates/metrics/",
     "crates/net/banlist/",
@@ -387,6 +388,7 @@ reth-exex-types = { path = "crates/exex/types" }
 reth-fs-util = { path = "crates/fs-util" }
 reth-invalid-block-hooks = { path = "crates/engine/invalid-block-hooks" }
 reth-ipc = { path = "crates/rpc/ipc" }
+reth-leanda = { path = "crates/leanda" }
 reth-libmdbx = { path = "crates/storage/libmdbx-rs" }
 reth-lru = { path = "crates/lru" }
 reth-mdbx-sys = { path = "crates/storage/libmdbx-rs/mdbx-sys" }
