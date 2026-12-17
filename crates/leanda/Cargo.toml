@@ -6,7 +6,7 @@ rust-version.workspace = true
 license.workspace = true
 homepage.workspace = true
 repository.workspace = true
-description = "EIP-8479 LeanDA constants and binary field arithmetic"
+description = "EIP-8479 LeanDA data availability primitives"
 
 [lints]
 workspace = true

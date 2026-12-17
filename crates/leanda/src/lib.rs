@@ -1,7 +1,8 @@
 //! EIP-8479 `LeanDA` data availability primitives.
 //!
-//! Holds the protocol constants and the binary field arithmetic that the `LeanDA` blob encoding is
-//! built on.
+//! Holds the protocol constants, the binary field arithmetic that the `LeanDA` blob encoding is
+//! built on, and the Keccak Merkle commitments over the cells of an extended blob together with the
+//! batch challenges derived from them.
 
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/paradigmxyz/reth/main/assets/reth-docs.png",
@@ -12,10 +13,19 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 #![no_std]
 
+extern crate alloc;
+
 use alloy_primitives::{B128, B256};
 
 mod field;
 pub use field::{k_inv, k_mul, FieldElement};
+
+mod merkle;
+pub use merkle::{
+    batch_commitment, blob_commitment, cell_path, challenge_seed, challenges,
+    encode_blob_commitments, leaf_hash, node_hash, public_input, root_from_path, verify_cell,
+    versioned_hash,
+};
 
 /// Number of columns (cells) in an extended blob.
 pub const NUMBER_OF_COLUMNS: usize = 128;
@@ -80,4 +90,5 @@ const _: () = {
     assert!(BYTES_PER_EXTENDED_BLOB == 2 * BYTES_PER_BLOB);
     assert!(BYTES_PER_EXTENDED_BLOB == NUMBER_OF_COLUMNS * CELL_BYTES);
     assert!(CELL_BYTES == SYMBOLS_PER_CELL * SYMBOL_BYTES);
+    assert!(usize::BITS <= u64::BITS);
 };
