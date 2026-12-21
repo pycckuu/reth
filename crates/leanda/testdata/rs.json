@@ -1,0 +1,88 @@
+{
+ "comment": "EIP-8479 RS vectors. Spec: frisitano/execution-specs#2 aac67971. Blob for seed s (u8): concat over i in 0..4096 of keccak256(b'blob' || [s] || u32_le(i)), 131072 bytes = 8192 symbols. Extended = blob || extension (8192 symbols); symbol i of the extended blob is the evaluation at K(i). extension_symbols are indexed inside the extension (global index 8192 + p). coefficients are novel-basis (Lin-Chung-Han) coefficients of the message, for debugging the inverse transform. All 3 extended blobs pass the spec verify_reed_solomon_relation for both challenges below; one flipped bit fails.",
+ "message_symbols": 8192,
+ "cases": [
+  {
+   "seed": 0,
+   "blob_keccak": "5cbac78c93e67bbd0171d2dcdba846c1452c50e31894a558bd21f56153bffe75",
+   "extension_keccak": "40c5ecd943f18ee2c46e5f112fbafb5367b2e97d926737563dfb465fbd27f4fb",
+   "root": "a26b3e11fceb3c34d93b9bb138255848d2cacf53c111838c8a7be09086cab896",
+   "extension_symbols": {
+    "0": "7e8c35b82bf756212bb5a66fcf374bfe",
+    "1": "88cea81ac414b800bb304b40c4787fe5",
+    "2": "68bf51801e8e6d1687b0fb1850328357",
+    "4095": "87b8db7c3ff13b674a331f02b723c631",
+    "4096": "17d8356051a787ae128bdb42be4436fa",
+    "8191": "a4b481019216f506a87643f6456f4ccb"
+   },
+   "coefficients": {
+    "0": "94f1a6081bc7591c3e948444c8fe2e1a",
+    "1": "d11ed74ac8b87c74ca1c990eb5a85de6",
+    "2": "822885e25465f50c45772ad8e8e2fa21",
+    "8191": "a05721d866a84cd7fda2ae28effa7119"
+   }
+  },
+  {
+   "seed": 1,
+   "blob_keccak": "f7102fabc430a2ca3dd8005fe7716049c39fe1a1c4475e265af886e611113909",
+   "extension_keccak": "c493b49741e360850ef08cb56dd07db8b6156359ac28ea9733051f9782c9735c",
+   "root": "50481c748b189699d3cd9f0d409cbf0c4b25be78865a3be470d8561f04539d9e",
+   "extension_symbols": {
+    "0": "20ebbe33aeb90442003552f85ec9d1f7",
+    "1": "026b1a9f908e0d15a310ed6d6ad87c42",
+    "2": "2a6be34e8190d1779a7afc411fd505f3",
+    "4095": "ddae45fb321516d10604df52799b51f2",
+    "4096": "82dfcc75fa601b3cc4fbdaaa5e939f08",
+    "8191": "fe48dc77ab09d7dd3af5d8bbbb724f77"
+   },
+   "coefficients": {
+    "0": "d102464f38a010fd86eeca7ec3aa260f",
+    "1": "1db45c39e6e2b69f523da45486b2d616",
+    "2": "1f8cb01941fcc4158414b361f313f1da",
+    "8191": "b013dcaaf009924ad1ec776abf8900ef"
+   }
+  },
+  {
+   "seed": 2,
+   "blob_keccak": "58232b86cb74a56e4c58fef8188fdeeed07c666c3094445af8f3374a34610f3a",
+   "extension_keccak": "0e6aa165a61cc4b5bfbc222e024fa9e5e60c094b03e253c5f1c57dcfa7c40cd8",
+   "root": "e85f8fea9489dc08157027aa9114faca4da6e286df4b2ee965777fb66425e9c9",
+   "extension_symbols": {
+    "0": "814da05b03b6847cf8a7ae65a3266842",
+    "1": "2b4d02488c754c4288bdd400dfd661cc",
+    "2": "569bde4f89e9c6af232bea6e4a056966",
+    "4095": "fe3230d21ea1f7804536ee418d869d57",
+    "4096": "2ebc92a2fa369bbd0baee75227e1a7c4",
+    "8191": "2af04ce2e86b379b1ee9fb9063f841cd"
+   },
+   "coefficients": {
+    "0": "4c527ad4574b4c160af5224d6a1a8cdd",
+    "1": "221fc2d8ef0dd1a69227038f060c9f6b",
+    "2": "a4b444707bc2b9daa666bac473647f07",
+    "8191": "4de57e1dc4df0277897c524ee2da9353"
+   }
+  }
+ ],
+ "constant_blob": {
+  "symbol": "000102030405060708090a0b0c0d0e0f",
+  "note": "every symbol equal => extension is the same symbol everywhere"
+ },
+ "zero_blob": "extension is all zero",
+ "delta_blob": {
+  "note": "symbol 0 = FieldElement(1, 0), the rest zero",
+  "extension_keccak": "f7d35802402bbe57d2738f6de2f02ecc16c57b1d6aaa0a57867f0d15c033f914",
+  "root": "c7b71971b49de2e983021d4f3cb8ef42de0751af73ab677e4b49665b2891052a",
+  "extension_symbols": {
+   "0": "a119cb9a842e4dd80000000000000000",
+   "1": "50f35f9df2c0ce7d0000000000000000",
+   "2": "0692ba1827386a710000000000000000",
+   "4095": "7b7f994237f989300000000000000000",
+   "4096": "3711721307cb896f0000000000000000",
+   "8191": "9566f8bcd5dac4d80000000000000000"
+  }
+ },
+ "challenges_for_3_roots": [
+  "b78976cf231f856f0471f375bd4ead1a",
+  "bf0af064c648f1ac374a305e15749874"
+ ]
+}
