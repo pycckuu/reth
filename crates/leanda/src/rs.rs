@@ -1,4 +1,5 @@
-//! Systematic rate-1/2 Reed-Solomon extension of a blob.
+//! Systematic rate-1/2 Reed-Solomon extension of a blob, and recovery of an extended blob from
+//! 64 or more of its cells.
 //!
 //! Symbol `i` of an extended blob is the evaluation at `K(i)`, the base field element whose bits
 //! are the bits of `i`, of the polynomial of degree below [`SYMBOLS_PER_BLOB`] that equals the
@@ -6,15 +7,26 @@
 //! and Han in the novel polynomial basis. It is built from the subspace polynomials `s_0(x) = x`
 //! and `s_{j+1}(x) = s_j(x) * (s_j(x) + c_j)`, where `c_j = s_j(K(2^j))`, normalized as
 //! `shat_j = s_j / c_j`. Every twiddle lies in `K`, so it scales both limbs of a symbol.
+//!
+//! Recovery multiplies the given cells by a polynomial `Z` that vanishes on the missing cells, so
+//! the product is known everywhere, then divides `Z` out on a shifted domain where it has no zeros.
 
 use crate::{
-    k_inv, k_mul, FieldElement, BYTES_PER_BLOB, BYTES_PER_EXTENDED_BLOB, SYMBOLS_PER_BLOB,
-    SYMBOL_BYTES,
+    k_inv, k_mul, FieldElement, BYTES_PER_BLOB, BYTES_PER_EXTENDED_BLOB, CELL_BYTES,
+    NUMBER_OF_COLUMNS, SYMBOLS_PER_BLOB, SYMBOLS_PER_CELL, SYMBOLS_PER_EXTENDED_BLOB, SYMBOL_BYTES,
 };
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, vec, vec::Vec};
+use core::{array, mem};
 
-/// Base-2 logarithm of [`SYMBOLS_PER_BLOB`], the most layers a transform runs.
-const LOG_SYMBOLS_PER_BLOB: usize = SYMBOLS_PER_BLOB.ilog2() as usize;
+/// Base-2 logarithm of [`SYMBOLS_PER_EXTENDED_BLOB`], the most layers a transform runs.
+const LOG_SYMBOLS_PER_EXTENDED_BLOB: usize = SYMBOLS_PER_EXTENDED_BLOB.ilog2() as usize;
+
+/// Base-2 logarithm of [`SYMBOLS_PER_CELL`].
+const LOG_SYMBOLS_PER_CELL: usize = SYMBOLS_PER_CELL.ilog2() as usize;
+
+/// Fewest cells that determine an extended blob: their symbols number [`SYMBOLS_PER_BLOB`], the
+/// dimension of the code.
+const MIN_RECOVERY_CELLS: usize = SYMBOLS_PER_BLOB / SYMBOLS_PER_CELL;
 
 /// Returns `blob` followed by its extension: symbol `i` of the result is the evaluation at `K(i)`
 /// of the polynomial of degree below [`SYMBOLS_PER_BLOB`] that equals the symbols of `blob` on
@@ -28,24 +40,103 @@ pub fn extend_blob(blob: &[u8; BYTES_PER_BLOB]) -> Box<[u8; BYTES_PER_EXTENDED_B
     ifft(&mut extension, 0);
     // `usize::BITS <= u64::BITS` is asserted in the crate root, so the cast keeps every bit.
     fft(&mut extension, SYMBOLS_PER_BLOB as u64);
+    extended_blob_bytes(blob, &extension)
+}
 
-    let mut extended = Vec::with_capacity(BYTES_PER_EXTENDED_BLOB);
-    extended.extend_from_slice(blob);
-    for symbol in extension {
-        extended.extend_from_slice(&symbol.to_bytes());
+/// Recovers an extended blob from 64 or more of its cells, given as `(column, cell)` pairs in any
+/// order.
+///
+/// Any 64 cells in distinct valid columns, corrupted or not, fit exactly one extended blob, so they
+/// always return `Ok`: only 65 or more cells can be [`RecoveryError::Inconsistent`]. The result is
+/// in column order and holds every given cell, but may still be the wrong blob, so the caller must
+/// compare its [`blob_commitment`](crate::blob_commitment) with the expected root before using it.
+///
+/// Recovery runs four transforms over the whole extended blob, so it is CPU-bound.
+///
+/// # Errors
+///
+/// Returns [`RecoveryError::TooFewCells`] when fewer than 64 cells are given. Otherwise the columns
+/// are checked in the given order, and the first one that is out of range or was seen before is
+/// returned as [`RecoveryError::ColumnOutOfRange`] or [`RecoveryError::DuplicateColumn`]. Returns
+/// [`RecoveryError::Inconsistent`] when the cells are not all evaluations of one polynomial of
+/// degree below [`SYMBOLS_PER_BLOB`].
+pub fn recover_extended_blob(
+    cells: &[(usize, &[u8; CELL_BYTES])],
+) -> Result<Box<[u8; BYTES_PER_EXTENDED_BLOB]>, RecoveryError> {
+    if cells.len() < MIN_RECOVERY_CELLS {
+        return Err(RecoveryError::TooFewCells(cells.len()));
     }
-    let Ok(extended) = Box::try_from(extended) else {
-        unreachable!(
-            "`BYTES_PER_EXTENDED_BLOB == 2 * BYTES_PER_BLOB` is asserted in the crate root"
-        )
-    };
-    extended
+    let mut missing = [true; NUMBER_OF_COLUMNS];
+    for &(column, _) in cells {
+        let Some(is_missing) = missing.get_mut(column) else {
+            return Err(RecoveryError::ColumnOutOfRange(column));
+        };
+        if !mem::take(is_missing) {
+            return Err(RecoveryError::DuplicateColumn(column));
+        }
+    }
+
+    // `P * Z` is zero on the missing cells, so the given cells fix it on the whole domain.
+    let zero = FieldElement::from_index(0);
+    let mut symbols = vec![zero; SYMBOLS_PER_EXTENDED_BLOB];
+    let erasures = erasure_values(&missing, 0);
+    let (columns, _) = symbols.as_chunks_mut::<SYMBOLS_PER_CELL>();
+    for &(column, cell) in cells {
+        let (cell, _) = cell.as_chunks::<SYMBOL_BYTES>();
+        for (symbol, &bytes) in columns[column].iter_mut().zip(cell) {
+            *symbol = FieldElement::from_bytes(bytes).scale(erasures[column]);
+        }
+    }
+
+    // `Z` has degree `SYMBOLS_PER_CELL` per missing cell, at most `SYMBOLS_PER_BLOB` in all, so
+    // `P * Z` has degree below `SYMBOLS_PER_EXTENDED_BLOB` and moves exactly to the shifted domain.
+    // `usize::BITS <= u64::BITS` is asserted in the crate root, so the cast keeps every bit.
+    let shift = SYMBOLS_PER_EXTENDED_BLOB as u64;
+    ifft(&mut symbols, 0);
+    fft(&mut symbols, shift);
+    let (columns, _) = symbols.as_chunks_mut::<SYMBOLS_PER_CELL>();
+    for (cell, erasure) in columns.iter_mut().zip(erasure_values(&missing, shift)) {
+        // `s_7` takes a different value on each cell of `K(0..2 * SYMBOLS_PER_EXTENDED_BLOB)`, and
+        // the missing cells lie below the shifted domain, so no factor of `Z` is zero here.
+        debug_assert_ne!(erasure, 0);
+        let inverse = k_inv(erasure).unwrap_or_default();
+        for symbol in cell {
+            *symbol = symbol.scale(inverse);
+        }
+    }
+
+    // Now `symbols` holds the coefficients of the polynomial that equals every given cell.
+    ifft(&mut symbols, shift);
+    if symbols[SYMBOLS_PER_BLOB..].iter().any(|&coefficient| coefficient != zero) {
+        return Err(RecoveryError::Inconsistent);
+    }
+    fft(&mut symbols, 0);
+    Ok(extended_blob_bytes(&[], &symbols))
+}
+
+/// The reason [`recover_extended_blob`] rejected its cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum RecoveryError {
+    /// Fewer than 64 cells were given. Holds the number of cells given.
+    #[error("{0} cells given, at least {min} needed", min = MIN_RECOVERY_CELLS)]
+    TooFewCells(usize),
+    /// A column is not below [`NUMBER_OF_COLUMNS`]. Holds the column.
+    #[error("column {0} is out of range, columns are below {end}", end = NUMBER_OF_COLUMNS)]
+    ColumnOutOfRange(usize),
+    /// A column was given more than once, even with equal cells. Holds the column.
+    #[error("column {0} was given more than once")]
+    DuplicateColumn(usize),
+    /// The cells do not belong to one extended blob. Exactly 64 cells always fit one, so only 65
+    /// or more cells can be inconsistent.
+    #[error("the cells do not belong to one extended blob")]
+    Inconsistent,
 }
 
 /// Turns the novel-basis coefficients in `data` into the evaluations at `K(base ^ i)`, in place.
 ///
-/// `data.len()` must be a power of two no larger than [`SYMBOLS_PER_BLOB`], and `base` must have no
-/// bits below `log2(data.len())`. This is the inverse of [`ifft`] with the same `base`.
+/// `data.len()` must be a power of two no larger than [`SYMBOLS_PER_EXTENDED_BLOB`], and `base`
+/// must have no bits below `log2(data.len())`. This is the inverse of [`ifft`] with the same
+/// `base`.
 pub(crate) fn fft(data: &mut [FieldElement], base: u64) {
     let layers = layers(data.len(), base);
     let (normalizers, inverses) = normalizers(layers);
@@ -59,8 +150,8 @@ pub(crate) fn fft(data: &mut [FieldElement], base: u64) {
 
 /// Turns the evaluations at `K(base ^ i)` in `data` into novel-basis coefficients, in place.
 ///
-/// `data.len()` must be a power of two no larger than [`SYMBOLS_PER_BLOB`], and `base` must have no
-/// bits below `log2(data.len())`. This is the inverse of [`fft`] with the same `base`.
+/// `data.len()` must be a power of two no larger than [`SYMBOLS_PER_EXTENDED_BLOB`], and `base`
+/// must have no bits below `log2(data.len())`. This is the inverse of [`fft`] with the same `base`.
 pub(crate) fn ifft(data: &mut [FieldElement], base: u64) {
     let layers = layers(data.len(), base);
     let (normalizers, inverses) = normalizers(layers);
@@ -76,15 +167,19 @@ pub(crate) fn ifft(data: &mut [FieldElement], base: u64) {
 const fn layers(len: usize, base: u64) -> usize {
     // `usize::BITS <= u64::BITS` is asserted in the crate root, so the cast keeps every bit.
     debug_assert!(
-        len.is_power_of_two() && len <= SYMBOLS_PER_BLOB && base.is_multiple_of(len as u64)
+        len.is_power_of_two() &&
+            len <= SYMBOLS_PER_EXTENDED_BLOB &&
+            base.is_multiple_of(len as u64)
     );
     len.ilog2() as usize
 }
 
 /// Returns `c_j = s_j(K(2^j))` and its inverse for each `j < layers`.
-fn normalizers(layers: usize) -> ([u64; LOG_SYMBOLS_PER_BLOB], [u64; LOG_SYMBOLS_PER_BLOB]) {
-    let mut normalizers = [0; LOG_SYMBOLS_PER_BLOB];
-    let mut inverses = [0; LOG_SYMBOLS_PER_BLOB];
+fn normalizers(
+    layers: usize,
+) -> ([u64; LOG_SYMBOLS_PER_EXTENDED_BLOB], [u64; LOG_SYMBOLS_PER_EXTENDED_BLOB]) {
+    let mut normalizers = [0; LOG_SYMBOLS_PER_EXTENDED_BLOB];
+    let mut inverses = [0; LOG_SYMBOLS_PER_EXTENDED_BLOB];
     for j in 0..layers {
         let c = subspace(1 << j, &normalizers[..j]);
         // `s_j` vanishes exactly on `K(0..2^j)`, which does not contain `K(2^j)`.
@@ -122,11 +217,51 @@ fn layer(
     }
 }
 
+/// Returns, for each cell `c`, the value of `Z(x) = prod (s_7(x) + s_7(K(128m)))` over the missing
+/// columns `m` on the cell `K(base ^ 128c ^ i)`, `i < 128`. `base` must be a multiple of
+/// [`SYMBOLS_PER_EXTENDED_BLOB`].
+///
+/// `s_7` is F2-linear and vanishes on `K(0..128)`, so `Z` is constant on a cell. At base 0 it is
+/// zero exactly on the missing cells.
+fn erasure_values(missing: &[bool; NUMBER_OF_COLUMNS], base: u64) -> [u64; NUMBER_OF_COLUMNS] {
+    let (normalizers, _) = normalizers(LOG_SYMBOLS_PER_CELL);
+    // `usize::BITS <= u64::BITS` is asserted in the crate root, so the cast keeps every bit.
+    let s_7 = |base: u64, column: usize| {
+        subspace(base ^ (column * SYMBOLS_PER_CELL) as u64, &normalizers[..LOG_SYMBOLS_PER_CELL])
+    };
+    let roots = missing
+        .iter()
+        .enumerate()
+        .filter(|&(_, &missing)| missing)
+        .map(|(column, _)| s_7(0, column))
+        .collect::<Vec<_>>();
+    array::from_fn(|column| {
+        let value = s_7(base, column);
+        roots.iter().fold(1, |z, &root| k_mul(z, value ^ root))
+    })
+}
+
+/// Returns `prefix` followed by the bytes of `symbols`, built on the heap. Together they must hold
+/// [`BYTES_PER_EXTENDED_BLOB`] bytes.
+fn extended_blob_bytes(
+    prefix: &[u8],
+    symbols: &[FieldElement],
+) -> Box<[u8; BYTES_PER_EXTENDED_BLOB]> {
+    let mut extended = Vec::with_capacity(BYTES_PER_EXTENDED_BLOB);
+    extended.extend_from_slice(prefix);
+    for symbol in symbols {
+        extended.extend_from_slice(&symbol.to_bytes());
+    }
+    let Ok(extended) = Box::try_from(extended) else {
+        unreachable!("both callers pass `BYTES_PER_EXTENDED_BLOB` bytes in all")
+    };
+    extended
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{blob_commitment, HASH_BYTES};
-    use alloc::vec;
     use alloy_primitives::{hex, keccak256, B256};
     use serde_json::Value;
 
@@ -167,6 +302,38 @@ mod tests {
 
     fn symbols(blob: &[u8; BYTES_PER_BLOB]) -> Vec<FieldElement> {
         blob.as_chunks::<SYMBOL_BYTES>().0.iter().copied().map(FieldElement::from_bytes).collect()
+    }
+
+    /// Returns the cells of `extended` in `columns`, in that order.
+    fn cells(
+        extended: &[u8; BYTES_PER_EXTENDED_BLOB],
+        columns: impl IntoIterator<Item = usize>,
+    ) -> Vec<(usize, &[u8; CELL_BYTES])> {
+        let (all, _) = extended.as_chunks::<CELL_BYTES>();
+        columns.into_iter().map(|column| (column, &all[column])).collect()
+    }
+
+    /// Returns the first `count` columns of a Fisher-Yates shuffle of all columns, driven by the
+    /// xorshift generator `x ^= x << 13; x ^= x >> 7; x ^= x << 17` started at `state`.
+    fn shuffled_columns(mut state: u64, count: usize) -> Vec<usize> {
+        let mut columns = (0..NUMBER_OF_COLUMNS).collect::<Vec<_>>();
+        for i in (1..NUMBER_OF_COLUMNS).rev() {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            columns.swap(i, (state % (i as u64 + 1)) as usize);
+        }
+        columns.truncate(count);
+        columns
+    }
+
+    /// Asserts that the extended blob of every seed is recovered from its cells in `columns`.
+    fn assert_recovers_seeds(columns: impl Iterator<Item = usize> + Clone) {
+        for seed in 0..3 {
+            let extended = extend_blob(&blob(seed));
+            let recovered = recover_extended_blob(&cells(&extended, columns.clone())).unwrap();
+            assert!(recovered == extended, "{seed}");
+        }
     }
 
     /// Asserts the extension hash, the root and the sampled extension symbols of `vector`, whose
@@ -283,5 +450,166 @@ mod tests {
             ifft(&mut data, base);
             assert_eq!(data, coefficients, "{position}");
         }
+    }
+
+    #[test]
+    fn recovers_from_first_half() {
+        assert_recovers_seeds(0..64);
+    }
+
+    #[test]
+    fn recovers_from_second_half() {
+        assert_recovers_seeds(64..128);
+    }
+
+    #[test]
+    fn recovers_from_even_columns() {
+        assert_recovers_seeds((0..NUMBER_OF_COLUMNS).step_by(2));
+    }
+
+    #[test]
+    fn recovers_from_more_than_64_cells() {
+        let extended = extend_blob(&blob(0));
+        for count in [65, 127, 128] {
+            let input = cells(&extended, shuffled_columns(1, count));
+            assert!(recover_extended_blob(&input).unwrap() == extended, "{count}");
+        }
+    }
+
+    #[test]
+    fn recovers_from_shuffled_cells() {
+        let extended = extend_blob(&blob(0));
+        for state in 1..=3 {
+            let input = cells(&extended, shuffled_columns(state, MIN_RECOVERY_CELLS));
+            assert!(recover_extended_blob(&input).unwrap() == extended, "{state}");
+        }
+    }
+
+    #[test]
+    fn cell_order_does_not_matter() {
+        let extended = extend_blob(&blob(0));
+        let input = cells(&extended, (0..NUMBER_OF_COLUMNS).step_by(2).rev());
+        assert!(recover_extended_blob(&input).unwrap() == extended);
+    }
+
+    #[test]
+    fn rejects_too_few_cells() {
+        let extended = extend_blob(&blob(0));
+        let recover = |columns: &[usize]| {
+            recover_extended_blob(&cells(&extended, columns.iter().copied())).err()
+        };
+        assert_eq!(recover(&(0..63).collect::<Vec<_>>()), Some(RecoveryError::TooFewCells(63)));
+        assert_eq!(recover(&[]), Some(RecoveryError::TooFewCells(0)));
+        // The length is checked before the columns.
+        assert_eq!(recover(&[5, 5]), Some(RecoveryError::TooFewCells(2)));
+    }
+
+    #[test]
+    fn rejects_out_of_range_column() {
+        let extended = extend_blob(&blob(0));
+        let cell = &extended.as_chunks::<CELL_BYTES>().0[0];
+
+        let mut input = cells(&extended, 0..63);
+        input.push((NUMBER_OF_COLUMNS, cell));
+        assert_eq!(recover_extended_blob(&input).err(), Some(RecoveryError::ColumnOutOfRange(128)));
+
+        let mut input = cells(&extended, 0..NUMBER_OF_COLUMNS);
+        input.push((NUMBER_OF_COLUMNS, cell));
+        assert_eq!(recover_extended_blob(&input).err(), Some(RecoveryError::ColumnOutOfRange(128)));
+
+        // The first bad column in the given order is reported.
+        let mut input = cells(&extended, 0..64);
+        input.extend([(NUMBER_OF_COLUMNS, cell), (5, cell)]);
+        assert_eq!(recover_extended_blob(&input).err(), Some(RecoveryError::ColumnOutOfRange(128)));
+        let mut input = cells(&extended, 0..64);
+        input.extend([(5, cell), (NUMBER_OF_COLUMNS, cell)]);
+        assert_eq!(recover_extended_blob(&input).err(), Some(RecoveryError::DuplicateColumn(5)));
+    }
+
+    #[test]
+    fn rejects_duplicate_column() {
+        let extended = extend_blob(&blob(0));
+        // The first column given twice is reported, not the smallest.
+        let mut input = cells(&extended, 0..64);
+        input.extend(cells(&extended, [40, 7]));
+        assert_eq!(recover_extended_blob(&input).err(), Some(RecoveryError::DuplicateColumn(40)));
+
+        let mut input = cells(&extended, 0..NUMBER_OF_COLUMNS);
+        input.extend(cells(&extended, [0]));
+        assert_eq!(recover_extended_blob(&input).err(), Some(RecoveryError::DuplicateColumn(0)));
+
+        // 64 entries in 63 columns do not determine a blob, so a missed duplicate would return
+        // `Ok`.
+        let mut input = cells(&extended, 0..63);
+        input.extend(cells(&extended, [62]));
+        assert_eq!(recover_extended_blob(&input).err(), Some(RecoveryError::DuplicateColumn(62)));
+    }
+
+    #[test]
+    fn rejects_65_cells_with_flipped_bit() {
+        let extended = extend_blob(&blob(0));
+        let mut corrupted = extended.as_chunks::<CELL_BYTES>().0[10];
+        // Byte 12 of a symbol is in its `c1` limb; the degree tests cover `c0`.
+        corrupted[108] ^= 1;
+        let mut input = cells(&extended, 0..65);
+        input[10].1 = &corrupted;
+        assert_eq!(recover_extended_blob(&input).err(), Some(RecoveryError::Inconsistent));
+    }
+
+    /// 64 cells determine the blob, so a corrupted cell yields a different blob that keeps it, and
+    /// only the commitment shows the corruption.
+    #[test]
+    fn accepts_64_cells_with_flipped_bit() {
+        let extended = extend_blob(&blob(0));
+        let mut corrupted = extended.as_chunks::<CELL_BYTES>().0[10];
+        corrupted[100] ^= 1;
+        let mut input = cells(&extended, 0..64);
+        input[10].1 = &corrupted;
+        let recovered = recover_extended_blob(&input).unwrap();
+        assert_eq!(recovered.as_chunks::<CELL_BYTES>().0[10], corrupted);
+        assert_ne!(blob_commitment(&recovered), blob_commitment(&extended));
+    }
+
+    /// The input is not a codeword, so the last layer of each transform sees nonzero values, and
+    /// the coefficients differ between the two bases.
+    #[test]
+    fn full_length_fft_inverts_ifft() {
+        let mut evaluations = symbols(&blob(0));
+        evaluations.extend(symbols(&blob(1)));
+        let mut coefficients = Vec::new();
+        for base in [0, SYMBOLS_PER_EXTENDED_BLOB as u64] {
+            let mut round_trip = evaluations.clone();
+            ifft(&mut round_trip, base);
+            coefficients.push(round_trip.clone());
+            fft(&mut round_trip, base);
+            assert!(round_trip == evaluations, "{base}");
+        }
+        assert!(coefficients[0] != coefficients[1]);
+    }
+
+    /// `shat_13` has degree 8192 and is 0 on `K(0..8192)` and 1 on `K(8192..16384)`. Zero cells in
+    /// columns `0..64` and a cell of ones in column 64 fit it, but no polynomial of lower degree.
+    #[test]
+    fn rejects_degree_8192() {
+        let zero = [0; CELL_BYTES];
+        let one = <[u8; CELL_BYTES]>::try_from(
+            FieldElement::from_index(1).to_bytes().repeat(SYMBOLS_PER_CELL),
+        )
+        .unwrap();
+        let mut input = (0..64).map(|column| (column, &zero)).collect::<Vec<_>>();
+        input.push((64, &one));
+        assert_eq!(recover_extended_blob(&input).err(), Some(RecoveryError::Inconsistent));
+    }
+
+    /// Only the last coefficient, 16383, of this word is nonzero, so a coefficient check that stops
+    /// before the end accepts it.
+    #[test]
+    fn rejects_degree_16383() {
+        let mut word = vec![FieldElement::from_index(0); SYMBOLS_PER_EXTENDED_BLOB];
+        word[SYMBOLS_PER_EXTENDED_BLOB - 1] = FieldElement::from_index(1);
+        fft(&mut word, 0);
+        let bytes = extended_blob_bytes(&[], &word);
+        let input = cells(&bytes, 0..NUMBER_OF_COLUMNS);
+        assert_eq!(recover_extended_blob(&input).err(), Some(RecoveryError::Inconsistent));
     }
 }

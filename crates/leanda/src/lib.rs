@@ -1,8 +1,9 @@
 //! EIP-8479 `LeanDA` data availability primitives.
 //!
 //! Holds the protocol constants, the binary field arithmetic that the `LeanDA` blob encoding is
-//! built on, the systematic Reed-Solomon extension of a blob, and the Keccak Merkle commitments
-//! over the cells of an extended blob together with the batch challenges derived from them.
+//! built on, the systematic Reed-Solomon extension of a blob and its recovery from 64 or more
+//! cells, and the Keccak Merkle commitments over the cells of an extended blob together with the
+//! batch challenges derived from them.
 
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/paradigmxyz/reth/main/assets/reth-docs.png",
@@ -28,7 +29,7 @@ pub use merkle::{
 };
 
 mod rs;
-pub use rs::extend_blob;
+pub use rs::{extend_blob, recover_extended_blob, RecoveryError};
 
 /// Number of columns (cells) in an extended blob.
 pub const NUMBER_OF_COLUMNS: usize = 128;
