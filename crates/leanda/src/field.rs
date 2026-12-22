@@ -3,8 +3,13 @@
 use crate::SYMBOL_BYTES;
 use core::ops::{Add, Mul};
 
-/// The modulus `t^64 + t^4 + t^3 + t + 1` of the base field.
-const MODULUS: u128 = (1 << 64) | 0x1B;
+#[cfg(all(target_arch = "aarch64", target_endian = "little", target_feature = "aes"))]
+use core::arch::aarch64::vmull_p64;
+
+#[cfg(all(target_arch = "x86_64", target_feature = "pclmulqdq"))]
+use core::arch::x86_64::{
+    _mm_clmulepi64_si128, _mm_cvtsi128_si64, _mm_cvtsi64_si128, _mm_unpackhi_epi64,
+};
 
 /// The base field element `t`.
 const T: u64 = 2;
@@ -81,21 +86,10 @@ impl Mul for FieldElement {
 
 /// Multiplies `a` and `b` in `K = GF(2)[t]/(t^64 + t^4 + t^3 + t + 1)`, where bit `i` of an
 /// element is the coefficient of `t^i`.
+#[inline]
 pub fn k_mul(a: u64, b: u64) -> u64 {
-    let mut product = 0u128;
-    for i in 0..64 {
-        if (b >> i) & 1 == 1 {
-            product ^= u128::from(a) << i;
-        }
-    }
-    // Clear the high bits from the top down, since `t^64 = t^4 + t^3 + t + 1`.
-    for i in (64..128).rev() {
-        if (product >> i) & 1 == 1 {
-            product ^= MODULUS << (i - 64);
-        }
-    }
-    // Bits 64 and up are clear, so the cast keeps every bit.
-    product as u64
+    let (low, high) = clmul(a, b);
+    reduce(low, high)
 }
 
 /// Returns the inverse of `a` in `K`, computed as `a^(2^64 - 2)`, or `None` when `a` is zero.
@@ -113,11 +107,81 @@ pub fn k_inv(a: u64) -> Option<u64> {
     Some(inverse)
 }
 
+/// Reduces `low + high * t^64`, with `t^64 = t^4 + t^3 + t + 1`.
+const fn reduce(low: u64, high: u64) -> u64 {
+    // The shifts below push up to 4 bits of `high` past bit 63. They fold back the same way.
+    let high = high ^ (high >> 63) ^ (high >> 61) ^ (high >> 60);
+    low ^ high ^ (high << 1) ^ (high << 3) ^ (high << 4)
+}
+
+/// Returns the `(low, high)` halves of the carry-less product of `a` and `b`.
+#[inline]
+fn clmul(a: u64, b: u64) -> (u64, u64) {
+    cfg_select! {
+        // On big-endian targets, `vmull_p64` returns the product with its bytes reversed.
+        all(target_arch = "aarch64", target_endian = "little", target_feature = "aes") => {
+            // SAFETY: the `aes` cfg of this arm enables this intrinsic.
+            let product = unsafe { vmull_p64(a, b) };
+            (product as u64, (product >> 64) as u64)
+        }
+        all(target_arch = "x86_64", target_feature = "pclmulqdq") => {
+            // SAFETY: the `pclmulqdq` cfg of this arm implies SSE2.
+            let a = unsafe { _mm_cvtsi64_si128(a.cast_signed()) };
+            // SAFETY: the `pclmulqdq` cfg of this arm implies SSE2.
+            let b = unsafe { _mm_cvtsi64_si128(b.cast_signed()) };
+            // SAFETY: the `pclmulqdq` cfg of this arm enables this intrinsic.
+            let product = unsafe { _mm_clmulepi64_si128::<0>(a, b) };
+            // SAFETY: the `pclmulqdq` cfg of this arm implies SSE2.
+            let upper = unsafe { _mm_unpackhi_epi64(product, product) };
+            // SAFETY: the `pclmulqdq` cfg of this arm implies SSE2.
+            let low = unsafe { _mm_cvtsi128_si64(product) };
+            // SAFETY: the `pclmulqdq` cfg of this arm implies SSE2.
+            let high = unsafe { _mm_cvtsi128_si64(upper) };
+            (low.cast_unsigned(), high.cast_unsigned())
+        }
+        _ => clmul_portable(a, b),
+    }
+}
+
+/// [`clmul`] computed with integer multiplications.
+#[cfg(any(
+    test,
+    not(any(
+        all(target_arch = "aarch64", target_endian = "little", target_feature = "aes"),
+        all(target_arch = "x86_64", target_feature = "pclmulqdq")
+    ))
+))]
+#[inline]
+fn clmul_portable(a: u64, b: u64) -> (u64, u64) {
+    const MASK: u64 = 0x1111_1111_1111_1111;
+
+    let clmul_low = |a: u64, b: u64| {
+        let mut low = 0;
+        for class in 0..4 {
+            // The bits of a masked operand are 4 apart, so each column of a product, also 4 apart,
+            // sums at most 16 ones. A sum of up to 15 stays below the next column. Only the columns
+            // at bits 60 to 63 can reach 16, and that carry leaves the word.
+            let mut sum = 0;
+            for i in 0..4 {
+                sum ^= (a & (MASK << i)).wrapping_mul(b & (MASK << ((class + 4 - i) % 4)));
+            }
+            low |= sum & (MASK << class);
+        }
+        low
+    };
+    // Reversing both operands reverses the 127-bit product, so its top bits come out at the bottom.
+    let high = clmul_low(a.reverse_bits(), b.reverse_bits()).reverse_bits() >> 1;
+    (clmul_low(a, b), high)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use alloy_primitives::hex;
     use serde_json::Value;
+
+    /// The modulus `t^64 + t^4 + t^3 + t + 1` of the base field.
+    const MODULUS: u128 = (1 << 64) | 0x1B;
 
     /// The extension generator `Y`.
     const Y: FieldElement = FieldElement { c0: 0, c1: 1 };
@@ -134,6 +198,32 @@ mod tests {
 
     fn element(value: &Value) -> FieldElement {
         FieldElement::from_bytes(hex::decode_to_array(value.as_str().unwrap()).unwrap())
+    }
+
+    /// Multiplies in `K` one bit at a time.
+    fn k_mul_reference(a: u64, b: u64) -> u64 {
+        let mut product = 0u128;
+        for i in 0..64 {
+            if (b >> i) & 1 == 1 {
+                product ^= u128::from(a) << i;
+            }
+        }
+        // Clear the high bits from the top down, since `t^64 = t^4 + t^3 + t + 1`.
+        for i in (64..128).rev() {
+            if (product >> i) & 1 == 1 {
+                product ^= MODULUS << (i - 64);
+            }
+        }
+        // Bits 64 and up are clear, so the cast keeps every bit.
+        product as u64
+    }
+
+    fn assert_matches_reference(a: u64, b: u64) {
+        let expected = k_mul_reference(a, b);
+        assert_eq!(k_mul(a, b), expected, "{a:#x} {b:#x}");
+        let (low, high) = clmul_portable(a, b);
+        assert_eq!(reduce(low, high), expected, "{a:#x} {b:#x}");
+        assert_eq!(clmul(a, b), (low, high), "{a:#x} {b:#x}");
     }
 
     #[test]
@@ -233,6 +323,48 @@ mod tests {
         for row in rows.as_array().unwrap() {
             let (x, k) = (element(&row[0]), element(&row[1]).c0);
             assert_eq!(x.scale(k), x * FieldElement::from_index(k), "{row}");
+        }
+    }
+
+    #[test]
+    fn k_mul_matches_reference_on_edges() {
+        let edges = [0, 1, 0x1B, 1 << 60, 1 << 61, 1 << 62, 1 << 63, u64::MAX];
+        for a in edges {
+            for b in edges {
+                assert_matches_reference(a, b);
+            }
+        }
+    }
+
+    #[test]
+    fn k_mul_matches_reference_on_single_bits() {
+        for i in 0..64 {
+            for j in 0..64 {
+                assert_matches_reference(1 << i, 1 << j);
+            }
+        }
+    }
+
+    #[test]
+    fn k_mul_matches_reference_on_random_pairs() {
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        for _ in 0..10_000 {
+            assert_matches_reference(next(), next());
+        }
+    }
+
+    /// `t^64` reduces to `0x1B`. A product has degree at most 126, so it never sets bit 63 of
+    /// `high`, and only a direct call reaches that bit.
+    #[test]
+    fn reduce_matches_reference() {
+        for i in 0..64 {
+            assert_eq!(reduce(0, 1 << i), k_mul_reference(1 << i, 0x1B), "{i}");
         }
     }
 }
