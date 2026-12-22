@@ -1,0 +1,79 @@
+{
+ "comment": "EIP-8479 membership vectors from ethereum/lean-da db9e2e05ef scripts/leanda.py. Blobs are the 3 seeds of rs.json, extended. dual[i] = L_z(K(i)). inner_products: sum over i of dual[i]*symbol[i] for each challenge; flips XOR the given byte of the extended blob of seed 0.",
+ "roots": [
+  "a26b3e11fceb3c34d93b9bb138255848d2cacf53c111838c8a7be09086cab896",
+  "50481c748b189699d3cd9f0d409cbf0c4b25be78865a3be470d8561f04539d9e",
+  "e85f8fea9489dc08157027aa9114faca4da6e286df4b2ee965777fb66425e9c9"
+ ],
+ "public_input_hash": "b22cfd97240aab8dbdc891c174f405de608c1b71e89acafad928d10e40289ad9",
+ "public_input_hash_empty": "e9c5b953ffe7574b57e0943153368dcdd8d742e020d1378e33543ce28c01b693",
+ "challenges": [
+  {
+   "z": "b78976cf231f856f0471f375bd4ead1a",
+   "dual_keccak": "4b138c446d226fdca92a6f4f8ffd21400c280cac3204049b160602a2023ed8c0",
+   "dual": {
+    "0": "01000000000000000000000000000000",
+    "1": "b68976cf231f856f0471f375bd4ead1a",
+    "7": "726064b47f93ac6b97678efde902b1f9",
+    "100": "0c0dc2ac5f2b52d4e12c8d87130e1b8c",
+    "8191": "af776a89a99bc1e0d2359c0205163443",
+    "8192": "7c5aed8e58955fd787d757edf1f87293",
+    "16383": "73e683159a605a1009a84f8d58bc410f"
+   }
+  },
+  {
+   "z": "bf0af064c648f1ac374a305e15749874",
+   "dual_keccak": "369df81edb3dbe24f24dbae53765c91fb44f98cb875288355c815f686183613c",
+   "dual": {
+    "0": "01000000000000000000000000000000",
+    "1": "be0af064c648f1ac374a305e15749874",
+    "7": "b6b72cd61978fcda16db3b987756b7cf",
+    "100": "d3053113aae8e94309537ab50190644f",
+    "8191": "5b9673460fde06408587ac808c2114a0",
+    "8192": "ce84ee1120d0022d92e520b460a3beb5",
+    "16383": "81a09adf725ee78809c7651cf63590e4"
+   }
+  }
+ ],
+ "flips": [
+  {
+   "byte": 0,
+   "xor": 1,
+   "inner_products": [
+    "01000000000000000000000000000000",
+    "01000000000000000000000000000000"
+   ]
+  },
+  {
+   "byte": 131071,
+   "xor": 128,
+   "inner_products": [
+    "ce56439d3bf5de774182a319e00f167a",
+    "37e62cc71cbbeff0977a4141764ff701"
+   ]
+  },
+  {
+   "byte": 131072,
+   "xor": 1,
+   "inner_products": [
+    "7c5aed8e58955fd787d757edf1f87293",
+    "ce84ee1120d0022d92e520b460a3beb5"
+   ]
+  },
+  {
+   "byte": 262143,
+   "xor": 128,
+   "inner_products": [
+    "6c9cab94d271eacfd08705ccca3519c4",
+    "8000ee80655719a081773433ddd50168"
+   ]
+  }
+ ],
+ "degree_8192": {
+  "note": "second half of seed 0 XOR FieldElement(1,0)",
+  "inner_products": [
+   "df8ffffe38c14975addf647f4eb01c21",
+   "0c8a29ceb7befcec6e42bbdce4f3be37"
+  ]
+ }
+}

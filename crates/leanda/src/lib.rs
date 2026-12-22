@@ -2,8 +2,8 @@
 //!
 //! Holds the protocol constants, the binary field arithmetic that the `LeanDA` blob encoding is
 //! built on, the systematic Reed-Solomon extension of a blob and its recovery from 64 or more
-//! cells, and the Keccak Merkle commitments over the cells of an extended blob together with the
-//! batch challenges derived from them.
+//! cells, the Keccak Merkle commitments over the cells of an extended blob together with the batch
+//! challenges derived from them, and the Reed-Solomon membership check that uses those challenges.
 
 #![doc(
     html_logo_url = "https://raw.githubusercontent.com/paradigmxyz/reth/main/assets/reth-docs.png",
@@ -21,11 +21,14 @@ use alloy_primitives::{B128, B256};
 mod field;
 pub use field::{k_inv, k_mul, FieldElement};
 
+mod membership;
+pub use membership::{verify_batch, MembershipVector};
+
 mod merkle;
 pub use merkle::{
     batch_commitment, blob_commitment, cell_path, challenge_seed, challenges,
-    encode_blob_commitments, leaf_hash, node_hash, public_input, root_from_path, verify_cell,
-    versioned_hash,
+    encode_blob_commitments, leaf_hash, node_hash, public_input, public_input_hash, root_from_path,
+    verify_cell, versioned_hash,
 };
 
 mod rs;

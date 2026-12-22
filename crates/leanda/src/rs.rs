@@ -175,7 +175,7 @@ const fn layers(len: usize, base: u64) -> usize {
 }
 
 /// Returns `c_j = s_j(K(2^j))` and its inverse for each `j < layers`.
-fn normalizers(
+pub(crate) fn normalizers(
     layers: usize,
 ) -> ([u64; LOG_SYMBOLS_PER_EXTENDED_BLOB], [u64; LOG_SYMBOLS_PER_EXTENDED_BLOB]) {
     let mut normalizers = [0; LOG_SYMBOLS_PER_EXTENDED_BLOB];
@@ -191,7 +191,7 @@ fn normalizers(
 }
 
 /// Returns `s_j(x)`, where `j = normalizers.len()` and `normalizers` holds `c_0, .., c_{j-1}`.
-fn subspace(x: u64, normalizers: &[u64]) -> u64 {
+pub(crate) fn subspace(x: u64, normalizers: &[u64]) -> u64 {
     normalizers.iter().fold(x, |s, &c| k_mul(s, s ^ c))
 }
 
@@ -259,7 +259,7 @@ fn extended_blob_bytes(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{blob_commitment, HASH_BYTES};
     use alloy_primitives::{hex, keccak256, B256};
@@ -270,11 +270,11 @@ mod tests {
         all[key].take()
     }
 
-    fn b256(value: &Value) -> B256 {
+    pub(crate) fn b256(value: &Value) -> B256 {
         value.as_str().unwrap().parse().unwrap()
     }
 
-    fn symbol(value: &Value) -> [u8; SYMBOL_BYTES] {
+    pub(crate) fn symbol(value: &Value) -> [u8; SYMBOL_BYTES] {
         hex::decode_to_array(value.as_str().unwrap()).unwrap()
     }
 
@@ -285,7 +285,7 @@ mod tests {
     /// Returns the blob for `seed`: the concatenation over `i` of
     /// `keccak256(b"blob" || [seed] || (i as u32).to_le_bytes())`. It is built on the heap because
     /// it is 128 KiB.
-    fn blob(seed: u8) -> Box<[u8; BYTES_PER_BLOB]> {
+    pub(crate) fn blob(seed: u8) -> Box<[u8; BYTES_PER_BLOB]> {
         let mut blob = Vec::with_capacity(BYTES_PER_BLOB);
         for i in 0..(BYTES_PER_BLOB / HASH_BYTES) as u32 {
             let [a, b, c, d] = i.to_le_bytes();
@@ -296,7 +296,7 @@ mod tests {
         Box::<[u8; BYTES_PER_BLOB]>::try_from(blob).unwrap()
     }
 
-    fn zero_blob() -> Box<[u8; BYTES_PER_BLOB]> {
+    pub(crate) fn zero_blob() -> Box<[u8; BYTES_PER_BLOB]> {
         Box::<[u8; BYTES_PER_BLOB]>::try_from(vec![0; BYTES_PER_BLOB]).unwrap()
     }
 
