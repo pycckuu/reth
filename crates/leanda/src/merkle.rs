@@ -3,8 +3,8 @@
 
 use crate::{
     FieldElement, BLOB_BATCH_DOMAIN_V1, BYTES_PER_EXTENDED_BLOB, CELL_BYTES, HASH_BYTES,
-    LEANDA_CHALLENGE_V1, MERKLE_DEPTH, MERKLE_LEAF_DOMAIN_V1, MERKLE_NODE_DOMAIN_V1,
-    NUMBER_OF_COLUMNS, PQ_VERSION, SYMBOL_BYTES,
+    LEANDA_CHALLENGE_V1, LEANDA_PUBLIC_INPUT_V1, MERKLE_DEPTH, MERKLE_LEAF_DOMAIN_V1,
+    MERKLE_NODE_DOMAIN_V1, NUMBER_OF_COLUMNS, PQ_VERSION, SYMBOL_BYTES,
 };
 use alloc::vec::Vec;
 use alloy_primitives::{Keccak256, B256};
@@ -117,10 +117,19 @@ pub fn challenges(roots: &[B256]) -> [FieldElement; 2] {
 /// Returns the public input: [`batch_commitment`] followed by [`challenge_seed`], whose halves are
 /// the encodings of the [`challenges`].
 ///
-/// The bytes are concatenated, not hashed, so
-/// [`LEANDA_PUBLIC_INPUT_V1`](crate::LEANDA_PUBLIC_INPUT_V1) is not applied here.
+/// The bytes are concatenated, not hashed. [`public_input_hash`] hashes them under
+/// [`LEANDA_PUBLIC_INPUT_V1`].
 pub fn public_input(roots: &[B256]) -> [u8; 2 * HASH_BYTES] {
     batch_commitment(roots).concat_const(challenge_seed(roots)).0
+}
+
+/// Returns the public input hash: `keccak256(LEANDA_PUBLIC_INPUT_V1 || input)`, where `input` is
+/// [`public_input`] of `roots`.
+pub fn public_input_hash(roots: &[B256]) -> B256 {
+    let mut hasher = Keccak256::new();
+    hasher.update(LEANDA_PUBLIC_INPUT_V1);
+    hasher.update(public_input(roots));
+    hasher.finalize()
 }
 
 /// Builds the Merkle tree of an extended blob in heap order: node `1` is the root, node `i` has
