@@ -6,7 +6,7 @@
 //! blob's symbols on `K(0..SYMBOLS_PER_BLOB)`. The transforms are the additive FFT of Lin, Chung
 //! and Han in the novel polynomial basis. It is built from the subspace polynomials `s_0(x) = x`
 //! and `s_{j+1}(x) = s_j(x) * (s_j(x) + c_j)`, where `c_j = s_j(K(2^j))`, normalized as
-//! `shat_j = s_j / c_j`. Every twiddle lies in `K`, so it scales both limbs of a symbol.
+//! `shat_j = s_j / c_j`. Every twiddle lies in `K`, so it scales all limbs of a symbol.
 //!
 //! Recovery multiplies the given cells by a polynomial `Z` that vanishes on the missing cells, so
 //! the product is known everywhere, then divides `Z` out on a shifted domain where it has no zeros.
@@ -32,7 +32,7 @@ const MIN_RECOVERY_CELLS: usize = SYMBOLS_PER_BLOB / SYMBOLS_PER_CELL;
 /// of the polynomial of degree below [`SYMBOLS_PER_BLOB`] that equals the symbols of `blob` on
 /// `K(0..SYMBOLS_PER_BLOB)`.
 ///
-/// The result is 256 KiB, so it is built on the heap.
+/// The result is 192 KiB, so it is built on the heap.
 pub fn extend_blob(blob: &[u8; BYTES_PER_BLOB]) -> Box<[u8; BYTES_PER_EXTENDED_BLOB]> {
     // `BYTES_PER_BLOB == SYMBOLS_PER_BLOB * SYMBOL_BYTES` is asserted in the crate root.
     let (symbols, _) = blob.as_chunks::<SYMBOL_BYTES>();
@@ -96,7 +96,7 @@ pub fn recover_extended_blob(
     fft(&mut symbols, shift);
     let (columns, _) = symbols.as_chunks_mut::<SYMBOLS_PER_CELL>();
     for (cell, erasure) in columns.iter_mut().zip(erasure_values(&missing, shift)) {
-        // `s_7` takes a different value on each cell of `K(0..2 * SYMBOLS_PER_EXTENDED_BLOB)`, and
+        // `s_6` takes a different value on each cell of `K(0..2 * SYMBOLS_PER_EXTENDED_BLOB)`, and
         // the missing cells lie below the shifted domain, so no factor of `Z` is zero here.
         debug_assert_ne!(erasure, 0);
         let inverse = k_inv(erasure).unwrap_or_default();
@@ -217,26 +217,26 @@ fn layer(
     }
 }
 
-/// Returns, for each cell `c`, the value of `Z(x) = prod (s_7(x) + s_7(K(128m)))` over the missing
-/// columns `m` on the cell `K(base ^ 128c ^ i)`, `i < 128`. `base` must be a multiple of
+/// Returns, for each cell `c`, the value of `Z(x) = prod (s_6(x) + s_6(K(64m)))` over the missing
+/// columns `m` on the cell `K(base ^ 64c ^ i)`, `i < 64`. `base` must be a multiple of
 /// [`SYMBOLS_PER_EXTENDED_BLOB`].
 ///
-/// `s_7` is F2-linear and vanishes on `K(0..128)`, so `Z` is constant on a cell. At base 0 it is
+/// `s_6` is F2-linear and vanishes on `K(0..64)`, so `Z` is constant on a cell. At base 0 it is
 /// zero exactly on the missing cells.
 fn erasure_values(missing: &[bool; NUMBER_OF_COLUMNS], base: u64) -> [u64; NUMBER_OF_COLUMNS] {
     let (normalizers, _) = normalizers(LOG_SYMBOLS_PER_CELL);
     // `usize::BITS <= u64::BITS` is asserted in the crate root, so the cast keeps every bit.
-    let s_7 = |base: u64, column: usize| {
+    let s_6 = |base: u64, column: usize| {
         subspace(base ^ (column * SYMBOLS_PER_CELL) as u64, &normalizers[..LOG_SYMBOLS_PER_CELL])
     };
     let roots = missing
         .iter()
         .enumerate()
         .filter(|&(_, &missing)| missing)
-        .map(|(column, _)| s_7(0, column))
+        .map(|(column, _)| s_6(0, column))
         .collect::<Vec<_>>();
     array::from_fn(|column| {
-        let value = s_7(base, column);
+        let value = s_6(base, column);
         roots.iter().fold(1, |z, &root| k_mul(z, value ^ root))
     })
 }
@@ -261,16 +261,17 @@ fn extended_blob_bytes(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::{blob_commitment, HASH_BYTES};
-    use alloy_primitives::{hex, keccak256, B256};
+    use crate::{blob_commitment, Digest};
+    use alloy_primitives::hex;
     use serde_json::Value;
+    use sha3::{digest::ExtendableOutput, Shake256};
 
     fn vectors(key: &str) -> Value {
         let mut all = serde_json::from_str::<Value>(include_str!("../testdata/rs.json")).unwrap();
         all[key].take()
     }
 
-    pub(crate) fn b256(value: &Value) -> B256 {
+    pub(crate) fn digest(value: &Value) -> Digest {
         value.as_str().unwrap().parse().unwrap()
     }
 
@@ -282,18 +283,19 @@ pub(crate) mod tests {
         u8::try_from(case["seed"].as_u64().unwrap()).unwrap()
     }
 
-    /// Returns the blob for `seed`: the concatenation over `i` of
-    /// `keccak256(b"blob" || [seed] || (i as u32).to_le_bytes())`. It is built on the heap because
-    /// it is 128 KiB.
+    /// Returns the first 40 bytes of SHAKE256 over `input`.
+    pub(crate) fn shake256(input: &[u8]) -> Digest {
+        let mut output = Digest::ZERO;
+        Shake256::digest_xof(input, output.as_mut_slice());
+        output
+    }
+
+    /// Returns the blob for `seed`: the first [`BYTES_PER_BLOB`] bytes of the
+    /// SHAKE256 output over `b"blob" || [seed]`. It is built on the heap because it is 96 KiB.
     pub(crate) fn blob(seed: u8) -> Box<[u8; BYTES_PER_BLOB]> {
-        let mut blob = Vec::with_capacity(BYTES_PER_BLOB);
-        for i in 0..(BYTES_PER_BLOB / HASH_BYTES) as u32 {
-            let [a, b, c, d] = i.to_le_bytes();
-            blob.extend_from_slice(
-                keccak256([b'b', b'l', b'o', b'b', seed, a, b, c, d]).as_slice(),
-            );
-        }
-        Box::<[u8; BYTES_PER_BLOB]>::try_from(blob).unwrap()
+        let mut blob = zero_blob();
+        Shake256::digest_xof([b'b', b'l', b'o', b'b', seed], blob.as_mut_slice());
+        blob
     }
 
     pub(crate) fn zero_blob() -> Box<[u8; BYTES_PER_BLOB]> {
@@ -339,8 +341,8 @@ pub(crate) mod tests {
     /// Asserts the extension hash, the root and the sampled extension symbols of `vector`, whose
     /// symbol indices count from the start of the extension.
     fn assert_extension(extended: &[u8; BYTES_PER_EXTENDED_BLOB], vector: &Value) {
-        assert_eq!(keccak256(&extended[BYTES_PER_BLOB..]), b256(&vector["extension_keccak"]));
-        assert_eq!(blob_commitment(extended), b256(&vector["root"]));
+        assert_eq!(shake256(&extended[BYTES_PER_BLOB..]), digest(&vector["extension_shake256"]));
+        assert_eq!(blob_commitment(extended), digest(&vector["root"]));
         let (symbols, _) = extended.as_chunks::<SYMBOL_BYTES>();
         let expected = vector["extension_symbols"].as_object().unwrap();
         assert_eq!(expected.len(), 6);
@@ -357,14 +359,14 @@ pub(crate) mod tests {
         assert_eq!(cases.len(), 3);
         for case in cases {
             let blob = blob(seed(case));
-            assert_eq!(keccak256(blob.as_slice()), b256(&case["blob_keccak"]));
+            assert_eq!(shake256(blob.as_slice()), digest(&case["blob_shake256"]));
             let extended = extend_blob(&blob);
             assert!(extended[..BYTES_PER_BLOB] == blob[..]);
             assert_extension(&extended, case);
         }
     }
 
-    /// At base 0 the sampled positions 0, 1, 2 and 8191 depend only on the butterfly order and the
+    /// At base 0 the sampled positions 0, 1, 2 and 4095 depend only on the butterfly order and the
     /// layer-0 twiddles; the deeper layers are checked by `seed_vectors` and
     /// `four_point_transform_at_high_base`.
     #[test]
@@ -548,12 +550,15 @@ pub(crate) mod tests {
     #[test]
     fn rejects_65_cells_with_flipped_bit() {
         let extended = extend_blob(&blob(0));
-        let mut corrupted = extended.as_chunks::<CELL_BYTES>().0[10];
-        // Byte 12 of a symbol is in its `c1` limb; the degree tests cover `c0`.
-        corrupted[108] ^= 1;
-        let mut input = cells(&extended, 0..65);
-        input[10].1 = &corrupted;
-        assert_eq!(recover_extended_blob(&input).err(), Some(RecoveryError::Inconsistent));
+        // One byte in each limb of symbol 4.
+        for byte in [100, 108, 116] {
+            let mut corrupted = extended.as_chunks::<CELL_BYTES>().0[10];
+            corrupted[byte] ^= 1;
+            let mut input = cells(&extended, 0..65);
+            input[10].1 = &corrupted;
+            let error = recover_extended_blob(&input).err();
+            assert_eq!(error, Some(RecoveryError::Inconsistent), "{byte}");
+        }
     }
 
     /// 64 cells determine the blob, so a corrupted cell yields a different blob that keeps it, and
@@ -587,10 +592,10 @@ pub(crate) mod tests {
         assert!(coefficients[0] != coefficients[1]);
     }
 
-    /// `shat_13` has degree 8192 and is 0 on `K(0..8192)` and 1 on `K(8192..16384)`. Zero cells in
+    /// `shat_12` has degree 4096 and is 0 on `K(0..4096)` and 1 on `K(4096..8192)`. Zero cells in
     /// columns `0..64` and a cell of ones in column 64 fit it, but no polynomial of lower degree.
     #[test]
-    fn rejects_degree_8192() {
+    fn rejects_degree_4096() {
         let zero = [0; CELL_BYTES];
         let one = <[u8; CELL_BYTES]>::try_from(
             FieldElement::from_index(1).to_bytes().repeat(SYMBOLS_PER_CELL),
@@ -601,10 +606,10 @@ pub(crate) mod tests {
         assert_eq!(recover_extended_blob(&input).err(), Some(RecoveryError::Inconsistent));
     }
 
-    /// Only the last coefficient, 16383, of this word is nonzero, so a coefficient check that stops
+    /// Only the last coefficient, 8191, of this word is nonzero, so a coefficient check that stops
     /// before the end accepts it.
     #[test]
-    fn rejects_degree_16383() {
+    fn rejects_degree_8191() {
         let mut word = vec![FieldElement::from_index(0); SYMBOLS_PER_EXTENDED_BLOB];
         word[SYMBOLS_PER_EXTENDED_BLOB - 1] = FieldElement::from_index(1);
         fft(&mut word, 0);

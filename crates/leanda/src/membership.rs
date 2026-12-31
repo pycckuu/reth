@@ -1,16 +1,15 @@
 //! Reed-Solomon membership check of extended blobs, and the `LeanDA` batch check built on it.
 
 use crate::{
-    blob_commitment, challenges, rs::fft, FieldElement, BYTES_PER_EXTENDED_BLOB, SYMBOLS_PER_BLOB,
-    SYMBOLS_PER_EXTENDED_BLOB, SYMBOL_BYTES,
+    blob_commitment, challenges, rs::fft, Digest, FieldElement, BYTES_PER_EXTENDED_BLOB,
+    SYMBOLS_PER_BLOB, SYMBOLS_PER_EXTENDED_BLOB, SYMBOL_BYTES,
 };
 use alloc::{boxed::Box, vec};
-use alloy_primitives::B256;
 
 /// The values of `L_z` at the [`SYMBOLS_PER_EXTENDED_BLOB`] evaluation points of an extended blob,
 /// in symbol order, for one challenge `z`. This vector is orthogonal to every extended blob.
 ///
-/// `L_z(x)` is the product of `1 + z^(2^j) * shat_j(x)` over `j < 13`, where `shat_j` is the
+/// `L_z(x)` is the product of `1 + z^(2^j) * shat_j(x)` over `j < 12`, where `shat_j` is the
 /// normalized subspace polynomial of degree `2^j`. Multiplied out, it is the sum of `z^i * X_i(x)`
 /// over `i < SYMBOLS_PER_BLOB`, where the `X_i` are the basis polynomials that span the code. The
 /// code is its own dual, so an input is an extended blob if and only if it is orthogonal to the
@@ -35,7 +34,7 @@ impl MembershipVector {
     ///
     /// Every extended blob passes, so `false` proves that `extended` is not one. `true` does not
     /// prove the opposite: the inner product is a polynomial in the challenge, so any other input
-    /// passes for up to 8191 of the `2^128` challenges. An input built for a known challenge can
+    /// passes for up to 4095 of the `2^192` challenges. An input built for a known challenge can
     /// pass, so the challenge must be chosen after `extended` is fixed.
     pub fn contains(&self, extended: &[u8; BYTES_PER_EXTENDED_BLOB]) -> bool {
         self.inner_product(extended) == FieldElement::from_index(0)
@@ -52,24 +51,24 @@ impl MembershipVector {
 }
 
 /// Returns `true` if there is one root per blob, each root is the [`blob_commitment`] of the blob
-/// at the same position, and every blob passes [`MembershipVector::contains`] for both
+/// at the same position, and every blob passes [`MembershipVector::contains`] for all
 /// [`challenges`] of `roots`. An empty batch passes.
 ///
 /// This is the statement that the leanVM guest proves, except that the guest compares the
 /// [`batch_commitment`](crate::batch_commitment) of the roots instead of each root. Block import
 /// does not need it: a node that has the blobs extends them itself and compares the roots.
 ///
-/// Both challenges are derived from the ordered list of `roots`. The roots are taken as given: the
-/// caller must check them against the versioned hashes it expects. The cost grows with the number
-/// of blobs, which is not limited here.
-pub fn verify_batch(roots: &[B256], blobs: &[&[u8; BYTES_PER_EXTENDED_BLOB]]) -> bool {
+/// The challenges are derived from the ordered list of `roots`. The roots are taken as given: the
+/// caller must check them against the commitments it expects. The cost grows with the number of
+/// blobs, which is not limited here.
+pub fn verify_batch(roots: &[Digest], blobs: &[&[u8; BYTES_PER_EXTENDED_BLOB]]) -> bool {
     if roots.len() != blobs.len() ||
         roots.iter().zip(blobs).any(|(root, blob)| blob_commitment(blob) != *root)
     {
         return false;
     }
-    let [first, second] = challenges(roots).map(MembershipVector::new);
-    blobs.iter().all(|blob| first.contains(blob) && second.contains(blob))
+    let vectors = challenges(roots).map(MembershipVector::new);
+    blobs.iter().all(|blob| vectors.iter().all(|vector| vector.contains(blob)))
 }
 
 #[cfg(test)]
@@ -79,12 +78,12 @@ mod tests {
         extend_blob, k_mul, public_input_hash,
         rs::{
             normalizers, subspace,
-            tests::{b256, blob, symbol, zero_blob},
+            tests::{blob, digest, shake256, symbol, zero_blob},
         },
-        BYTES_PER_BLOB,
+        BYTES_PER_BLOB, HASH_BYTES, NUM_CHALLENGES,
     };
     use alloc::vec::Vec;
-    use alloy_primitives::keccak256;
+    use core::array;
     use serde_json::Value;
 
     fn vectors(key: &str) -> Value {
@@ -94,27 +93,37 @@ mod tests {
     }
 
     /// Returns the extended blobs of seeds 0, 1 and 2, and their roots, which match the vectors.
-    fn batch() -> ([Box<[u8; BYTES_PER_EXTENDED_BLOB]>; 3], [B256; 3]) {
+    fn batch() -> ([Box<[u8; BYTES_PER_EXTENDED_BLOB]>; 3], [Digest; 3]) {
         let blobs = [0, 1, 2].map(|seed| extend_blob(&blob(seed)));
         let roots = blobs.each_ref().map(|blob| blob_commitment(blob));
         let expected = vectors("roots");
-        assert_eq!(expected.as_array().unwrap().iter().map(b256).collect::<Vec<_>>(), roots);
+        assert_eq!(expected.as_array().unwrap().iter().map(digest).collect::<Vec<_>>(), roots);
         (blobs, roots)
     }
 
-    /// Returns the membership vectors for the two challenges in the vectors.
-    fn membership_vectors() -> [MembershipVector; 2] {
+    /// Returns the membership vectors for the challenges in the vectors.
+    fn membership_vectors() -> [MembershipVector; NUM_CHALLENGES] {
         let cases = vectors("challenges");
-        assert_eq!(cases.as_array().unwrap().len(), 2);
-        [0, 1].map(|i| MembershipVector::new(FieldElement::from_bytes(symbol(&cases[i]["z"]))))
+        assert_eq!(cases.as_array().unwrap().len(), NUM_CHALLENGES);
+        array::from_fn(|i| MembershipVector::new(FieldElement::from_bytes(symbol(&cases[i]["z"]))))
     }
 
-    /// Asserts that `extended` fails both challenges with the inner products in `expected`.
+    /// Asserts that `extended` fails every challenge with the inner products in `expected`.
     fn assert_rejected(extended: &[u8; BYTES_PER_EXTENDED_BLOB], expected: &Value) {
-        assert_eq!(expected.as_array().unwrap().len(), 2);
+        assert_eq!(expected.as_array().unwrap().len(), NUM_CHALLENGES);
         for (i, vector) in membership_vectors().iter().enumerate() {
             assert_eq!(vector.inner_product(extended).to_bytes(), symbol(&expected[i]), "{i}");
             assert!(!vector.contains(extended), "{i}");
+        }
+    }
+
+    /// Asserts the `count` values of `vector` sampled in `samples`, keyed by position.
+    fn assert_samples(vector: &MembershipVector, samples: &Value, count: usize) {
+        let samples = samples.as_object().unwrap();
+        assert_eq!(samples.len(), count);
+        for (position, value) in samples {
+            let position = position.parse::<usize>().unwrap();
+            assert_eq!(vector.0[position].to_bytes(), symbol(value), "{position}");
         }
     }
 
@@ -125,16 +134,20 @@ mod tests {
         let expected = challenges(&batch().1).map(|challenge| challenge.to_bytes());
         assert_eq!(cases.iter().map(|case| symbol(&case["z"])).collect::<Vec<_>>(), expected);
         for (case, vector) in cases.iter().zip(membership_vectors()) {
-            let samples = case["dual"].as_object().unwrap();
-            assert_eq!(samples.len(), 7);
-            for (position, value) in samples {
-                let position = position.parse::<usize>().unwrap();
-                assert_eq!(vector.0[position].to_bytes(), symbol(value), "{position}");
-            }
+            assert_samples(&vector, &case["dual"], 7);
             let bytes = vector.0.iter().flat_map(|value| value.to_bytes()).collect::<Vec<_>>();
             assert_eq!(bytes.len(), BYTES_PER_EXTENDED_BLOB);
-            assert_eq!(keccak256(bytes), b256(&case["dual_keccak"]));
+            assert_eq!(shake256(&bytes), digest(&case["dual_shake256"]));
         }
+    }
+
+    /// `lean-da` publishes these values itself, for blobs of twice the size. At positions below
+    /// 4096 they are the same here.
+    #[test]
+    fn lean_da_dual_vectors() {
+        let published = vectors("lean_da_dual");
+        let z = FieldElement::from_bytes(symbol(&published["z"]));
+        assert_samples(&MembershipVector::new(z), &published["dual"], 4);
     }
 
     #[test]
@@ -144,7 +157,7 @@ mod tests {
         let one = FieldElement::from_index(1);
         for challenge in challenges(&batch().1) {
             let vector = MembershipVector::new(challenge);
-            for position in [1, 100, 8191, 8192, 16383] {
+            for position in [1, 100, 4095, 4096, 8191] {
                 let mut power = challenge;
                 let mut product = one;
                 for j in 0..layers {
@@ -181,15 +194,15 @@ mod tests {
         }
     }
 
-    /// Adding 1 to the second half adds `shat_13`, which has degree 8192, the lowest degree that is
+    /// Adding 1 to the second half adds `shat_12`, which has degree 4096, the lowest degree that is
     /// not in the code.
     #[test]
-    fn rejects_degree_8192() {
+    fn rejects_degree_4096() {
         let mut extended = extend_blob(&blob(0));
         for symbol in extended[BYTES_PER_BLOB..].as_chunks_mut::<SYMBOL_BYTES>().0 {
             symbol[0] ^= 1;
         }
-        assert_rejected(&extended, &vectors("degree_8192")["inner_products"]);
+        assert_rejected(&extended, &vectors("degree_4096")["inner_products"]);
     }
 
     #[test]
@@ -206,8 +219,9 @@ mod tests {
         let (blobs, roots) = batch();
         for position in 0..3 {
             let mut bad = blobs[position].clone();
-            // Bit 0 of `c1` in symbol 0, so both inner products are nonzero only in `c1`.
-            bad[8] ^= 1;
+            // Bit 0 of a different limb of symbol 0 for each position. Every membership vector is 1
+            // at symbol 0, so the inner products are nonzero only in that limb.
+            bad[8 * position] ^= 1;
             let mut roots = roots;
             roots[position] = blob_commitment(&bad);
             let mut blobs = blobs.each_ref().map(|blob| &**blob);
@@ -234,6 +248,12 @@ mod tests {
             (&[a], 2),
         ] {
             assert!(!verify_batch(roots, &blobs[..count]), "{roots:?} {count}");
+        }
+        // Comparing only the first 32 bytes of the root, or skipping byte 0, must fail.
+        for byte in [0, HASH_BYTES - 1] {
+            let mut root = a;
+            root[byte] ^= 1;
+            assert!(!verify_batch(&[root], &blobs[..1]), "{byte}");
         }
     }
 
@@ -269,7 +289,7 @@ mod tests {
 
     #[test]
     fn public_input_hash_vectors() {
-        assert_eq!(public_input_hash(&batch().1), b256(&vectors("public_input_hash")));
-        assert_eq!(public_input_hash(&[]), b256(&vectors("public_input_hash_empty")));
+        assert_eq!(public_input_hash(&batch().1), digest(&vectors("public_input_hash")));
+        assert_eq!(public_input_hash(&[]), digest(&vectors("public_input_hash_empty")));
     }
 }

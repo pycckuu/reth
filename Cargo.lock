@@ -9420,6 +9420,7 @@ version = "2.12.0"
 dependencies = [
  "alloy-primitives 1.7.3 (registry+https://github.com/rust-lang/crates.io-index)",
  "serde_json",
+ "sha3 0.11.0",
  "thiserror 2.0.21",
 ]
 
