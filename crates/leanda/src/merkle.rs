@@ -87,6 +87,11 @@ pub fn verify_cell(
 
 /// Encodes a list of blob commitments as the little-endian `u64` count followed by the roots in
 /// order. Repeated roots are kept, and the list may be empty.
+///
+/// # Panics
+///
+/// Panics if the encoding is longer than `isize::MAX` bytes. On a 32-bit target, 53,687,091 roots
+/// are enough for that.
 pub fn encode_blob_commitments(roots: &[Digest]) -> Vec<u8> {
     let mut encoding = Vec::with_capacity(size_of::<u64>() + roots.len() * HASH_BYTES);
     encode_with(roots, |piece| encoding.extend_from_slice(piece));
@@ -214,9 +219,10 @@ mod tests {
         &blob.as_chunks::<CELL_BYTES>().0[column]
     }
 
-    /// Returns the extended blob for `seed`: the first [`BYTES_PER_EXTENDED_BLOB`] bytes of
-    /// the SHAKE256 output over `b"extended" || [seed]`. It is built on the heap because it is
-    /// 192 KiB.
+    /// Returns a stand-in for an extended blob: the first [`BYTES_PER_EXTENDED_BLOB`] bytes of the
+    /// SHAKE256 output over `b"extended" || [seed]`. Its second half is not the extension of its
+    /// first half, but the Merkle functions accept any bytes of this size. It is built on the heap
+    /// because it is 192 KiB.
     fn extended_blob(seed: u8) -> Box<[u8; BYTES_PER_EXTENDED_BLOB]> {
         let mut blob = vec![0; BYTES_PER_EXTENDED_BLOB];
         let mut hasher = Shake256::default();
@@ -224,6 +230,14 @@ mod tests {
         hasher.update(&[seed]);
         hasher.finalize_xof_into(&mut blob);
         Box::<[u8; BYTES_PER_EXTENDED_BLOB]>::try_from(blob).unwrap()
+    }
+
+    /// Asserts every hash of `roots` stored in `vector`.
+    fn assert_hashes(roots: &[Digest], vector: &Value) {
+        assert_eq!(batch_commitment(roots), digest(&vector["batch_commitment"]));
+        assert_eq!(challenge_seed(roots), digest(&vector["challenge_seed"]));
+        assert_eq!(challenges(roots), elements(&vector["challenges"]));
+        assert_eq!(public_input_hash(roots), digest(&vector["public_input_hash"]));
     }
 
     #[test]
@@ -304,11 +318,18 @@ mod tests {
     #[test]
     fn lean_da_published_vectors() {
         let published = vectors("lean_da_published");
-        let roots = roots(&published["roots"]);
-        assert_eq!(batch_commitment(&roots), digest(&published["batch_commitment"]));
-        assert_eq!(challenge_seed(&roots), digest(&published["challenge_seed"]));
-        assert_eq!(challenges(&roots), elements(&published["challenges"]));
-        assert_eq!(public_input_hash(&roots), digest(&published["public_input_hash"]));
+        assert_hashes(&roots(&published["roots"]), &published);
+    }
+
+    /// Seven roots take three SHAKE256 blocks. Every other vector batch fits in one.
+    #[test]
+    fn seven_root_vectors() {
+        let vector = vectors("seven_roots");
+        let roots = roots(&vector["roots"]);
+        assert_eq!(roots.len(), 7);
+        let encoding = hex::decode(vector["encoding"].as_str().unwrap()).unwrap();
+        assert_eq!(encode_blob_commitments(&roots), encoding);
+        assert_hashes(&roots, &vector);
     }
 
     #[test]

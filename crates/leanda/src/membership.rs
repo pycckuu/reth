@@ -101,6 +101,13 @@ mod tests {
         (blobs, roots)
     }
 
+    /// Returns the extended blobs of seeds 0 to 6 and their roots.
+    fn seven_blobs() -> ([Box<[u8; BYTES_PER_EXTENDED_BLOB]>; 7], [Digest; 7]) {
+        let blobs = [0, 1, 2, 3, 4, 5, 6].map(|seed| extend_blob(&blob(seed)));
+        let roots = blobs.each_ref().map(|blob| blob_commitment(blob));
+        (blobs, roots)
+    }
+
     /// Returns the membership vectors for the challenges in the vectors.
     fn membership_vectors() -> [MembershipVector; NUM_CHALLENGES] {
         let cases = vectors("challenges");
@@ -207,26 +214,30 @@ mod tests {
 
     #[test]
     fn verify_batch_accepts_valid_batches() {
-        let (blobs, roots) = batch();
+        let (blobs, roots) = seven_blobs();
         let blobs = blobs.each_ref().map(|blob| &**blob);
-        for count in [0, 1, 3] {
+        for count in 0..=7 {
             assert!(verify_batch(&roots[..count], &blobs[..count]), "{count}");
         }
     }
 
     #[test]
-    fn verify_batch_rejects_bad_blob_at_any_position() {
-        let (blobs, roots) = batch();
-        for position in 0..3 {
+    fn verify_batch_checks_every_position() {
+        let (blobs, roots) = seven_blobs();
+        let valid = blobs.each_ref().map(|blob| &**blob);
+        for position in 0..7 {
             let mut bad = blobs[position].clone();
-            // Bit 0 of a different limb of symbol 0 for each position. Every membership vector is 1
-            // at symbol 0, so the inner products are nonzero only in that limb.
-            bad[8 * position] ^= 1;
+            // Bit 0 of limb 0, 1 or 2 of symbol 0. Every membership vector is 1 at symbol 0, so the
+            // inner products are nonzero only in that limb.
+            bad[8 * (position % 3)] ^= 1;
             let mut roots = roots;
             roots[position] = blob_commitment(&bad);
-            let mut blobs = blobs.each_ref().map(|blob| &**blob);
+            // Every blob is valid, so only the comparison of the roots can fail.
+            assert!(!verify_batch(&roots, &valid), "wrong root at {position}");
+            // Every root matches, so only the membership check can fail.
+            let mut blobs = valid;
             blobs[position] = &bad;
-            assert!(!verify_batch(&roots, &blobs), "{position}");
+            assert!(!verify_batch(&roots, &blobs), "bad blob at {position}");
         }
     }
 
@@ -261,15 +272,13 @@ mod tests {
     /// passes the challenges of the `known` roots, which leave out the root of that input.
     #[test]
     fn verify_batch_derives_challenges_from_every_root() {
-        let (blobs, roots) = batch();
-        for (position, known) in [
-            (2, &roots[..0]),
-            (2, &roots[..1]),
-            (2, &roots[..2]),
-            (0, &roots[1..]),
-            (1, &[roots[0], roots[2]]),
-        ] {
-            let vectors = challenges(known).map(MembershipVector::new);
+        let (blobs, roots) = seven_blobs();
+        // Cut the list of roots short, or leave out one root. The cut to six leaves out the last.
+        for (position, known) in (0..7)
+            .map(|len| (6, roots[..len].to_vec()))
+            .chain((0..6).map(|i| (i, [&roots[..i], &roots[i + 1..]].concat())))
+        {
+            let vectors = challenges(&known).map(MembershipVector::new);
             // The cross product of the first three values of each vector is orthogonal to both.
             let [u, v] = vectors.each_ref().map(|vector| &vector.0);
             let mut input = blobs[position].clone();
@@ -283,7 +292,7 @@ mod tests {
             roots[position] = blob_commitment(&input);
             let mut blobs = blobs.each_ref().map(|blob| &**blob);
             blobs[position] = &input;
-            assert!(!verify_batch(&roots, &blobs), "{position} {}", known.len());
+            assert!(!verify_batch(&roots, &blobs), "{position}, {} known", known.len());
         }
     }
 
