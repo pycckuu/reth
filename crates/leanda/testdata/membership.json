@@ -1,79 +1,87 @@
 {
- "comment": "EIP-8479 membership vectors from ethereum/lean-da db9e2e05ef scripts/leanda.py. Blobs are the 3 seeds of rs.json, extended. dual[i] = L_z(K(i)). inner_products: sum over i of dual[i]*symbol[i] for each challenge; flips XOR the given byte of the extended blob of seed 0.",
- "roots": [
-  "a26b3e11fceb3c34d93b9bb138255848d2cacf53c111838c8a7be09086cab896",
-  "50481c748b189699d3cd9f0d409cbf0c4b25be78865a3be470d8561f04539d9e",
-  "e85f8fea9489dc08157027aa9114faca4da6e286df4b2ee965777fb66425e9c9"
- ],
- "public_input_hash": "b22cfd97240aab8dbdc891c174f405de608c1b71e89acafad928d10e40289ad9",
- "public_input_hash_empty": "e9c5b953ffe7574b57e0943153368dcdd8d742e020d1378e33543ce28c01b693",
- "challenges": [
-  {
-   "z": "b78976cf231f856f0471f375bd4ead1a",
-   "dual_keccak": "4b138c446d226fdca92a6f4f8ffd21400c280cac3204049b160602a2023ed8c0",
-   "dual": {
-    "0": "01000000000000000000000000000000",
-    "1": "b68976cf231f856f0471f375bd4ead1a",
-    "7": "726064b47f93ac6b97678efde902b1f9",
-    "100": "0c0dc2ac5f2b52d4e12c8d87130e1b8c",
-    "8191": "af776a89a99bc1e0d2359c0205163443",
-    "8192": "7c5aed8e58955fd787d757edf1f87293",
-    "16383": "73e683159a605a1009a84f8d58bc410f"
-   }
+  "comment": "EIP-8479 membership vectors from ethereum/lean-da 0d970064d8 scripts/leanda.py with LOG_K = 12, LOG_M = 13, LOG_CELL_SYMBOLS = 6",
+  "roots": [
+    "d0efe2f83b28a91b01e9713e2ceb7dfae4fbb37ccaad7a8cbbce5df3e9e5775d0cf5bd7f16028a25",
+    "a0d6dba8012e8691633c68b7a5395013738ad4112f747ab43de106a1e8fa89fa628cd52b215c8ebd",
+    "6a62780b7a894781d72675c35610fc87d89df5900370f1a7099176c15ddfeb706c2d718cb2f281e0"
+  ],
+  "public_input_hash": "1cbfee5c9619fb4a69cc35becf4e09d456e212e4996370bdcd1636bb8041b9d959b9bd9dcfebca34",
+  "public_input_hash_empty": "c968e0fb81d79a1bf6cd33812eca6f013b063462d8e9e974b3ac2378bb9b1af47aa1ec089e47d9fe",
+  "challenges": [
+    {
+      "z": "864f7a3a6b8b19955afb4607aad65133e898f37fefa19190",
+      "dual_shake256": "0cd4bd6599a371166f6e8a6bf83ef6b115999fcf6ab46d7975c8803d2f46f398bcbd6774588a3b89",
+      "dual": {
+        "0": "010000000000000000000000000000000000000000000000",
+        "1": "874f7a3a6b8b19955afb4607aad65133e898f37fefa19190",
+        "7": "cd98909cd27312233002edb44baee5ed9ed11e4a14d0ce6b",
+        "100": "f9ea4c485de9e0d4155f708a53e701d5d85d99f062b88305",
+        "4095": "d09791e92b4099cf42c299ab46365beb78f5f7feea7d333e",
+        "4096": "d0a874debf6a4e11f26b4533797ed9322bcbe1e60334f6b8",
+        "8191": "f67ec2846de748be402853b09a299db174a46a5db0a2dba7"
+      }
+    },
+    {
+      "z": "6df44f4be32dcdf302fb6de07ce456f8232b922d0e3ae0bf",
+      "dual_shake256": "56b2efdabec4222dc4d73065a8516e5feb361b2dfd5df230466b028216c8569950b98278b6ee81a5",
+      "dual": {
+        "0": "010000000000000000000000000000000000000000000000",
+        "1": "6cf44f4be32dcdf302fb6de07ce456f8232b922d0e3ae0bf",
+        "7": "990c3ddf930e5a87cff7f690223863a2e368e4c81ac39a52",
+        "100": "1df05e82d98b5a46c71eb6e502c557056566d52c078939c3",
+        "4095": "6f761712715f8e5e1b517a7651cf0fcab3e2cd0ab0ae22c6",
+        "4096": "ff72a6b0146efb70b6b5c62bfb78dae8fefac44a82b2a594",
+        "8191": "062faf4decc6974ca06078453a2b4ae282fd4300b7bff572"
+      }
+    }
+  ],
+  "flips": [
+    {
+      "byte": 0,
+      "xor": 1,
+      "inner_products": [
+        "010000000000000000000000000000000000000000000000",
+        "010000000000000000000000000000000000000000000000"
+      ]
+    },
+    {
+      "byte": 98295,
+      "xor": 128,
+      "inner_products": [
+        "ff71ec8de3db7c2870cc7f7a2d3a86c21738fc0c4ac64369",
+        "c48cf372a836ac0c782b09312dc02e7358b57ca7376f4957"
+      ]
+    },
+    {
+      "byte": 98320,
+      "xor": 1,
+      "inner_products": [
+        "f26b4533797ed932d9a0a4d57a4a2f8afb639538bc5eb8a9",
+        "b6b5c62bfb78dae8484f026179ca7f7c018862fa96dc5ee4"
+      ]
+    },
+    {
+      "byte": 196607,
+      "xor": 128,
+      "inner_products": [
+        "215fafabe857cea35e1b8f4643bb4bf6db09999eaade8dbf",
+        "1cd7e6599ccb160871ce94da94a8e21fed65cfb3416ac92b"
+      ]
+    }
+  ],
+  "degree_4096": {
+    "inner_products": [
+      "39526ac105e9e66094dce02fbed6774aea360054cc94d61c",
+      "e949f66759e80bdd3f782b2d0b158ca7a9448a83289b77df"
+    ]
   },
-  {
-   "z": "bf0af064c648f1ac374a305e15749874",
-   "dual_keccak": "369df81edb3dbe24f24dbae53765c91fb44f98cb875288355c815f686183613c",
-   "dual": {
-    "0": "01000000000000000000000000000000",
-    "1": "be0af064c648f1ac374a305e15749874",
-    "7": "b6b72cd61978fcda16db3b987756b7cf",
-    "100": "d3053113aae8e94309537ab50190644f",
-    "8191": "5b9673460fde06408587ac808c2114a0",
-    "8192": "ce84ee1120d0022d92e520b460a3beb5",
-    "16383": "81a09adf725ee78809c7651cf63590e4"
-   }
+  "lean_da_dual": {
+    "z": "2b756fdac0e845771381cec129a546d21380eecb0b08b149",
+    "dual": {
+      "0": "010000000000000000000000000000000000000000000000",
+      "1": "2a756fdac0e845771381cec129a546d21380eecb0b08b149",
+      "7": "6525b85169c0fb1ef1b07fbdc8bba61d2440fdbba3ca5f45",
+      "100": "82d584f85306e4f28c55914a57f2114ce8b764eacf64146b"
+    }
   }
- ],
- "flips": [
-  {
-   "byte": 0,
-   "xor": 1,
-   "inner_products": [
-    "01000000000000000000000000000000",
-    "01000000000000000000000000000000"
-   ]
-  },
-  {
-   "byte": 131071,
-   "xor": 128,
-   "inner_products": [
-    "ce56439d3bf5de774182a319e00f167a",
-    "37e62cc71cbbeff0977a4141764ff701"
-   ]
-  },
-  {
-   "byte": 131072,
-   "xor": 1,
-   "inner_products": [
-    "7c5aed8e58955fd787d757edf1f87293",
-    "ce84ee1120d0022d92e520b460a3beb5"
-   ]
-  },
-  {
-   "byte": 262143,
-   "xor": 128,
-   "inner_products": [
-    "6c9cab94d271eacfd08705ccca3519c4",
-    "8000ee80655719a081773433ddd50168"
-   ]
-  }
- ],
- "degree_8192": {
-  "note": "second half of seed 0 XOR FieldElement(1,0)",
-  "inner_products": [
-   "df8ffffe38c14975addf647f4eb01c21",
-   "0c8a29ceb7befcec6e42bbdce4f3be37"
-  ]
- }
 }

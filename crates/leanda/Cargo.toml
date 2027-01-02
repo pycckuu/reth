@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 alloy-primitives.workspace = true
+sha3 = { version = "0.11", default-features = false }
 thiserror.workspace = true
 
 [dev-dependencies]

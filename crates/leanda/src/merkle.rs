@@ -1,35 +1,43 @@
-//! Keccak Merkle commitments over the cells of an extended blob, and the challenges derived from a
-//! batch of blob commitments.
+//! SHAKE256 Merkle commitments over the cells of an extended blob, and the challenges derived from
+//! a batch of blob commitments.
 
 use crate::{
     FieldElement, BLOB_BATCH_DOMAIN_V1, BYTES_PER_EXTENDED_BLOB, CELL_BYTES, HASH_BYTES,
     LEANDA_CHALLENGE_V1, LEANDA_PUBLIC_INPUT_V1, MERKLE_DEPTH, MERKLE_LEAF_DOMAIN_V1,
-    MERKLE_NODE_DOMAIN_V1, NUMBER_OF_COLUMNS, PQ_VERSION, SYMBOL_BYTES,
+    MERKLE_NODE_DOMAIN_V1, NUMBER_OF_COLUMNS, NUM_CHALLENGES, SYMBOL_BYTES,
 };
 use alloc::vec::Vec;
-use alloy_primitives::{Keccak256, B256};
+use alloy_primitives::FixedBytes;
 use core::array;
+use sha3::{
+    digest::{ExtendableOutput, Update},
+    Shake256,
+};
 
-/// Returns the leaf hash of a cell: `keccak256(MERKLE_LEAF_DOMAIN_V1 || cell)`.
-pub fn leaf_hash(cell: &[u8; CELL_BYTES]) -> B256 {
-    let mut hasher = Keccak256::new();
-    hasher.update(MERKLE_LEAF_DOMAIN_V1);
+/// A `LeanDA` hash, written `shake256(input)` in these docs: the first [`HASH_BYTES`] bytes of the
+/// SHAKE256 output over `input`.
+pub type Digest = FixedBytes<HASH_BYTES>;
+
+/// Returns the leaf hash of a cell: `shake256(MERKLE_LEAF_DOMAIN_V1 || cell)`.
+pub fn leaf_hash(cell: &[u8; CELL_BYTES]) -> Digest {
+    let mut hasher = Shake256::default();
+    hasher.update(&MERKLE_LEAF_DOMAIN_V1);
     hasher.update(cell);
-    hasher.finalize()
+    finalize(hasher)
 }
 
-/// Returns the hash of an inner node: `keccak256(MERKLE_NODE_DOMAIN_V1 || left || right)`.
-pub fn node_hash(left: &B256, right: &B256) -> B256 {
-    let mut hasher = Keccak256::new();
-    hasher.update(MERKLE_NODE_DOMAIN_V1);
-    hasher.update(left);
-    hasher.update(right);
-    hasher.finalize()
+/// Returns the hash of an inner node: `shake256(MERKLE_NODE_DOMAIN_V1 || left || right)`.
+pub fn node_hash(left: &Digest, right: &Digest) -> Digest {
+    let mut hasher = Shake256::default();
+    hasher.update(&MERKLE_NODE_DOMAIN_V1);
+    hasher.update(left.as_slice());
+    hasher.update(right.as_slice());
+    finalize(hasher)
 }
 
 /// Returns the Merkle root over the [`NUMBER_OF_COLUMNS`] cells of an extended blob, where cell
 /// `c` is bytes `c * CELL_BYTES..(c + 1) * CELL_BYTES`.
-pub fn blob_commitment(extended: &[u8; BYTES_PER_EXTENDED_BLOB]) -> B256 {
+pub fn blob_commitment(extended: &[u8; BYTES_PER_EXTENDED_BLOB]) -> Digest {
     merkle_nodes(extended)[1]
 }
 
@@ -40,7 +48,7 @@ pub fn blob_commitment(extended: &[u8; BYTES_PER_EXTENDED_BLOB]) -> B256 {
 pub fn cell_path(
     extended: &[u8; BYTES_PER_EXTENDED_BLOB],
     column: usize,
-) -> Option<[B256; MERKLE_DEPTH]> {
+) -> Option<[Digest; MERKLE_DEPTH]> {
     if column >= NUMBER_OF_COLUMNS {
         return None;
     }
@@ -54,7 +62,7 @@ pub fn cell_path(
 /// Bit `k` of `column` clear means the node at level `k` is a left child. Only the low
 /// [`MERKLE_DEPTH`] bits of `column` are read, so this never panics; use [`verify_cell`] to also
 /// reject columns out of range.
-pub fn root_from_path(leaf: B256, column: usize, path: &[B256; MERKLE_DEPTH]) -> B256 {
+pub fn root_from_path(leaf: Digest, column: usize, path: &[Digest; MERKLE_DEPTH]) -> Digest {
     path.iter().enumerate().fold(leaf, |node, (level, sibling)| {
         if (column >> level) & 1 == 0 {
             node_hash(&node, sibling)
@@ -69,74 +77,69 @@ pub fn root_from_path(leaf: B256, column: usize, path: &[B256; MERKLE_DEPTH]) ->
 ///
 /// Returns `false` if `column >= NUMBER_OF_COLUMNS` or the path does not lead to `root`.
 pub fn verify_cell(
-    root: &B256,
+    root: &Digest,
     column: usize,
     cell: &[u8; CELL_BYTES],
-    path: &[B256; MERKLE_DEPTH],
+    path: &[Digest; MERKLE_DEPTH],
 ) -> bool {
     column < NUMBER_OF_COLUMNS && root_from_path(leaf_hash(cell), column, path) == *root
 }
 
-/// Returns the versioned hash of a blob commitment: [`PQ_VERSION`] followed by bytes `1..32` of
-/// `root`.
-pub const fn versioned_hash(root: &B256) -> B256 {
-    let mut hash = root.0;
-    hash[0] = PQ_VERSION;
-    B256::new(hash)
-}
-
 /// Encodes a list of blob commitments as the little-endian `u64` count followed by the roots in
 /// order. Repeated roots are kept, and the list may be empty.
-pub fn encode_blob_commitments(roots: &[B256]) -> Vec<u8> {
+pub fn encode_blob_commitments(roots: &[Digest]) -> Vec<u8> {
     let mut encoding = Vec::with_capacity(size_of::<u64>() + roots.len() * HASH_BYTES);
     encode_with(roots, |piece| encoding.extend_from_slice(piece));
     encoding
 }
 
-/// Returns the batch commitment: `keccak256(BLOB_BATCH_DOMAIN_V1 || encoding)`, where `encoding` is
+/// Returns the batch commitment: `shake256(BLOB_BATCH_DOMAIN_V1 || encoding)`, where `encoding` is
 /// [`encode_blob_commitments`] of `roots`.
-pub fn batch_commitment(roots: &[B256]) -> B256 {
-    hash_encoding(BLOB_BATCH_DOMAIN_V1, roots)
+pub fn batch_commitment(roots: &[Digest]) -> Digest {
+    finalize(encoding_hasher(BLOB_BATCH_DOMAIN_V1, roots))
 }
 
-/// Returns the challenge seed: `keccak256(LEANDA_CHALLENGE_V1 || encoding)`, where `encoding` is
+/// Returns the challenge seed: `shake256(LEANDA_CHALLENGE_V1 || encoding)`, where `encoding` is
 /// [`encode_blob_commitments`] of `roots`.
-pub fn challenge_seed(roots: &[B256]) -> B256 {
-    hash_encoding(LEANDA_CHALLENGE_V1, roots)
+///
+/// The [`challenges`] are the first `NUM_CHALLENGES * SYMBOL_BYTES` bytes of the same SHAKE256
+/// output, so decode them from that output, not from the seed.
+pub fn challenge_seed(roots: &[Digest]) -> Digest {
+    finalize(encoding_hasher(LEANDA_CHALLENGE_V1, roots))
 }
 
-/// Returns the two challenges decoded from the halves of [`challenge_seed`]: bytes `0..16`, then
-/// bytes `16..32`.
-pub fn challenges(roots: &[B256]) -> [FieldElement; 2] {
-    let seed = challenge_seed(roots);
-    // The crate root asserts `HASH_BYTES == 32` and `SYMBOL_BYTES == 16`, so there are two halves.
-    let (halves, _) = seed.as_chunks::<SYMBOL_BYTES>();
-    [FieldElement::from_bytes(halves[0]), FieldElement::from_bytes(halves[1])]
+/// Returns the challenges: consecutive [`SYMBOL_BYTES`]-byte pieces of the SHAKE256 output over
+/// `LEANDA_CHALLENGE_V1 || encoding`, where `encoding` is [`encode_blob_commitments`] of `roots`.
+///
+/// [`challenge_seed`] is the first [`HASH_BYTES`] bytes of the same output.
+pub fn challenges(roots: &[Digest]) -> [FieldElement; NUM_CHALLENGES] {
+    let mut symbols = [[0; SYMBOL_BYTES]; NUM_CHALLENGES];
+    encoding_hasher(LEANDA_CHALLENGE_V1, roots).finalize_xof_into(symbols.as_flattened_mut());
+    symbols.map(FieldElement::from_bytes)
 }
 
-/// Returns the public input: [`batch_commitment`] followed by [`challenge_seed`], whose halves are
-/// the encodings of the [`challenges`].
+/// Returns the public input: [`batch_commitment`] followed by [`challenge_seed`].
 ///
 /// The bytes are concatenated, not hashed. [`public_input_hash`] hashes them under
 /// [`LEANDA_PUBLIC_INPUT_V1`].
-pub fn public_input(roots: &[B256]) -> [u8; 2 * HASH_BYTES] {
+pub fn public_input(roots: &[Digest]) -> [u8; 2 * HASH_BYTES] {
     batch_commitment(roots).concat_const(challenge_seed(roots)).0
 }
 
-/// Returns the public input hash: `keccak256(LEANDA_PUBLIC_INPUT_V1 || input)`, where `input` is
+/// Returns the public input hash: `shake256(LEANDA_PUBLIC_INPUT_V1 || input)`, where `input` is
 /// [`public_input`] of `roots`.
-pub fn public_input_hash(roots: &[B256]) -> B256 {
-    let mut hasher = Keccak256::new();
-    hasher.update(LEANDA_PUBLIC_INPUT_V1);
-    hasher.update(public_input(roots));
-    hasher.finalize()
+pub fn public_input_hash(roots: &[Digest]) -> Digest {
+    let mut hasher = Shake256::default();
+    hasher.update(&LEANDA_PUBLIC_INPUT_V1);
+    hasher.update(&public_input(roots));
+    finalize(hasher)
 }
 
 /// Builds the Merkle tree of an extended blob in heap order: node `1` is the root, node `i` has
 /// children `2 * i` and `2 * i + 1`, leaf `c` is node `NUMBER_OF_COLUMNS + c`, and node `0` is
 /// unused.
-fn merkle_nodes(extended: &[u8; BYTES_PER_EXTENDED_BLOB]) -> [B256; 2 * NUMBER_OF_COLUMNS] {
-    let mut nodes = [B256::ZERO; 2 * NUMBER_OF_COLUMNS];
+fn merkle_nodes(extended: &[u8; BYTES_PER_EXTENDED_BLOB]) -> [Digest; 2 * NUMBER_OF_COLUMNS] {
+    let mut nodes = [Digest::ZERO; 2 * NUMBER_OF_COLUMNS];
     // `BYTES_PER_EXTENDED_BLOB == NUMBER_OF_COLUMNS * CELL_BYTES` is asserted in the crate root.
     let (cells, _) = extended.as_chunks::<CELL_BYTES>();
     for (node, cell) in nodes[NUMBER_OF_COLUMNS..].iter_mut().zip(cells) {
@@ -148,16 +151,16 @@ fn merkle_nodes(extended: &[u8; BYTES_PER_EXTENDED_BLOB]) -> [B256; 2 * NUMBER_O
     nodes
 }
 
-/// Hashes `domain` followed by [`encode_blob_commitments`] of `roots`.
-fn hash_encoding(domain: [u8; 4], roots: &[B256]) -> B256 {
-    let mut hasher = Keccak256::new();
-    hasher.update(domain);
+/// Returns a hasher that has absorbed `domain` followed by [`encode_blob_commitments`] of `roots`.
+fn encoding_hasher(domain: [u8; 4], roots: &[Digest]) -> Shake256 {
+    let mut hasher = Shake256::default();
+    hasher.update(&domain);
     encode_with(roots, |piece| hasher.update(piece));
-    hasher.finalize()
+    hasher
 }
 
 /// Passes the encoding of `roots` to `sink` piece by piece.
-fn encode_with(roots: &[B256], mut sink: impl FnMut(&[u8])) {
+fn encode_with(roots: &[Digest], mut sink: impl FnMut(&[u8])) {
     // `usize::BITS <= u64::BITS` is asserted in the crate root, so the cast keeps every bit.
     sink(&(roots.len() as u64).to_le_bytes());
     for root in roots {
@@ -165,11 +168,19 @@ fn encode_with(roots: &[B256], mut sink: impl FnMut(&[u8])) {
     }
 }
 
+/// Returns the first [`HASH_BYTES`] bytes of the SHAKE256 output of `hasher`.
+fn finalize(hasher: Shake256) -> Digest {
+    let mut output = Digest::ZERO;
+    hasher.finalize_xof_into(output.as_mut_slice());
+    output
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rs::tests::{digest, symbol};
     use alloc::{boxed::Box, string::ToString, vec};
-    use alloy_primitives::{hex, keccak256};
+    use alloy_primitives::hex;
     use serde_json::Value;
 
     /// The columns every vector blob has leaves and paths for.
@@ -181,17 +192,18 @@ mod tests {
         all[key].take()
     }
 
-    fn b256(value: &Value) -> B256 {
-        value.as_str().unwrap().parse().unwrap()
+    fn roots(value: &Value) -> Vec<Digest> {
+        value.as_array().unwrap().iter().map(digest).collect()
     }
 
-    fn roots(value: &Value) -> Vec<B256> {
-        value.as_array().unwrap().iter().map(b256).collect()
-    }
-
-    fn path(value: &Value) -> [B256; MERKLE_DEPTH] {
+    fn path(value: &Value) -> [Digest; MERKLE_DEPTH] {
         assert_eq!(value.as_array().unwrap().len(), MERKLE_DEPTH);
-        array::from_fn(|level| b256(&value[level]))
+        array::from_fn(|level| digest(&value[level]))
+    }
+
+    fn elements(value: &Value) -> [FieldElement; NUM_CHALLENGES] {
+        assert_eq!(value.as_array().unwrap().len(), NUM_CHALLENGES);
+        array::from_fn(|i| FieldElement::from_bytes(symbol(&value[i])))
     }
 
     fn seed(blob: &Value) -> u8 {
@@ -202,15 +214,15 @@ mod tests {
         &blob.as_chunks::<CELL_BYTES>().0[column]
     }
 
-    /// Returns the extended blob for `seed`: the concatenation over `i` of
-    /// `keccak256([seed] || (i as u32).to_le_bytes())`. It is built on the heap because it is
-    /// 256 KiB.
+    /// Returns the extended blob for `seed`: the first [`BYTES_PER_EXTENDED_BLOB`] bytes of
+    /// the SHAKE256 output over `b"extended" || [seed]`. It is built on the heap because it is
+    /// 192 KiB.
     fn extended_blob(seed: u8) -> Box<[u8; BYTES_PER_EXTENDED_BLOB]> {
-        let mut blob = Vec::with_capacity(BYTES_PER_EXTENDED_BLOB);
-        for i in 0..(BYTES_PER_EXTENDED_BLOB / HASH_BYTES) as u32 {
-            let [a, b, c, d] = i.to_le_bytes();
-            blob.extend_from_slice(keccak256([seed, a, b, c, d]).as_slice());
-        }
+        let mut blob = vec![0; BYTES_PER_EXTENDED_BLOB];
+        let mut hasher = Shake256::default();
+        hasher.update(b"extended");
+        hasher.update(&[seed]);
+        hasher.finalize_xof_into(&mut blob);
         Box::<[u8; BYTES_PER_EXTENDED_BLOB]>::try_from(blob).unwrap()
     }
 
@@ -218,7 +230,7 @@ mod tests {
     fn zero_extended_blob_root() {
         let zero = Box::<[u8; BYTES_PER_EXTENDED_BLOB]>::try_from(vec![0; BYTES_PER_EXTENDED_BLOB])
             .unwrap();
-        assert_eq!(blob_commitment(&zero), b256(&vectors("zero_extended_blob_root")));
+        assert_eq!(blob_commitment(&zero), digest(&vectors("zero_extended_blob_root")));
     }
 
     #[test]
@@ -240,15 +252,14 @@ mod tests {
 
             let blob = extended_blob(seed(vector));
             let root = blob_commitment(&blob);
-            assert_eq!(root, b256(&vector["root"]));
-            assert_eq!(versioned_hash(&root), b256(&vector["versioned_hash"]));
+            assert_eq!(root, digest(&vector["root"]));
 
             for column in COLUMNS {
                 let key = column.to_string();
                 let cell = cell(&blob, column);
                 let leaf = leaf_hash(cell);
                 let path = path(&vector["paths"][&key]);
-                assert_eq!(leaf, b256(&vector["leaves"][&key]));
+                assert_eq!(leaf, digest(&vector["leaves"][&key]));
                 assert_eq!(cell_path(&blob, column), Some(path));
                 assert_eq!(root_from_path(leaf, column, &path), root);
                 assert!(verify_cell(&root, column, cell, &path));
@@ -269,7 +280,7 @@ mod tests {
             let roots = roots(&batch["roots"]);
             let encoding = hex::decode(batch["encoding"].as_str().unwrap()).unwrap();
             assert_eq!(encode_blob_commitments(&roots), encoding);
-            assert_eq!(batch_commitment(&roots), b256(&batch["batch_commitment"]));
+            assert_eq!(batch_commitment(&roots), digest(&batch["batch_commitment"]));
         }
     }
 
@@ -277,28 +288,54 @@ mod tests {
     fn challenge_vectors() {
         let blobs = vectors("blobs");
         let blob_roots =
-            blobs.as_array().unwrap().iter().map(|blob| b256(&blob["root"])).collect::<Vec<_>>();
+            blobs.as_array().unwrap().iter().map(|blob| digest(&blob["root"])).collect::<Vec<_>>();
         assert_eq!(blob_roots, roots(&vectors("batches")[1]["roots"]));
 
-        assert_eq!(challenge_seed(&blob_roots), b256(&vectors("challenge_seed_for_3_roots")));
-        let expected = vectors("challenges_for_3_roots");
-        let expected = [0, 1].map(|half| {
-            FieldElement::from_bytes(
-                hex::decode_to_array(expected[half].as_str().unwrap()).unwrap(),
-            )
-        });
-        assert_eq!(challenges(&blob_roots), expected);
+        assert_eq!(challenge_seed(&blob_roots), digest(&vectors("challenge_seed_for_3_roots")));
+        assert_eq!(challenges(&blob_roots), elements(&vectors("challenges_for_3_roots")));
         assert_eq!(
-            public_input(&blob_roots),
-            hex::decode_to_array(vectors("public_input_for_3_roots").as_str().unwrap()).unwrap()
+            public_input_hash(&blob_roots),
+            digest(&vectors("public_input_hash_for_3_roots"))
         );
+    }
+
+    /// `lean-da` publishes these values itself. They depend on the roots alone, not on the cell
+    /// size.
+    #[test]
+    fn lean_da_published_vectors() {
+        let published = vectors("lean_da_published");
+        let roots = roots(&published["roots"]);
+        assert_eq!(batch_commitment(&roots), digest(&published["batch_commitment"]));
+        assert_eq!(challenge_seed(&roots), digest(&published["challenge_seed"]));
+        assert_eq!(challenges(&roots), elements(&published["challenges"]));
+        assert_eq!(public_input_hash(&roots), digest(&published["public_input_hash"]));
+    }
+
+    #[test]
+    fn public_input_is_batch_commitment_then_challenge_seed() {
+        for batch in vectors("batches").as_array().unwrap() {
+            let roots = roots(&batch["roots"]);
+            let input = public_input(&roots);
+            assert_eq!(input.len(), 80);
+            assert_eq!(input[..40], batch_commitment(&roots)[..]);
+            assert_eq!(input[40..], challenge_seed(&roots)[..]);
+        }
+    }
+
+    #[test]
+    fn challenges_start_with_challenge_seed() {
+        for batch in vectors("batches").as_array().unwrap() {
+            let roots = roots(&batch["roots"]);
+            let encodings = challenges(&roots).map(FieldElement::to_bytes);
+            assert_eq!(encodings.as_flattened()[..HASH_BYTES], challenge_seed(&roots)[..]);
+        }
     }
 
     #[test]
     fn verify_cell_rejects_tampering() {
         for vector in vectors("blobs").as_array().unwrap() {
             let blob = extended_blob(seed(vector));
-            let root = b256(&vector["root"]);
+            let root = digest(&vector["root"]);
             for column in COLUMNS {
                 let path = path(&vector["paths"][&column.to_string()]);
                 let mut cell = *cell(&blob, column);
@@ -308,6 +345,13 @@ mod tests {
                 swapped.swap(0, 1);
                 assert!(!verify_cell(&root, column, &cell, &swapped));
                 assert!(!verify_cell(&root, column ^ 1, &cell, &path));
+
+                // Comparing only the first 32 bytes of the root, or skipping byte 0, must fail.
+                for byte in [0, HASH_BYTES - 1] {
+                    let mut root = root;
+                    root[byte] ^= 1;
+                    assert!(!verify_cell(&root, column, &cell, &path));
+                }
 
                 cell[0] ^= 0xff;
                 assert!(!verify_cell(&root, column, &cell, &path));
